@@ -1440,16 +1440,19 @@ function processPendingRecording(idx) {
   runPendingItem(item);
 }
 
-// Запись-tab quick action (index.html #processLatestBtn, below the record controls)
-// — always targets the LATEST finished recording: the last-appended entry in
-// state.pendingRecordings (upsertById above only appends a new id at the end, never
-// reorders on update), i.e. whichever recording just finished. Distinct from the
-// История rail's per-row ▶ (explicit pick) and "Обработать все" (whole-queue drain);
-// "latest" is defined once here and reused by both the click handler and the
-// button's enable/disable check below.
+// Id of the newest recording made in THIS app session — the only recording the
+// Запись-tab quick action (#processLatestBtn) ever targets. Set when its "recorded"
+// event lands; null after a restart and after its ✕ delete. The button used to target
+// the last-appended pending entry, so once the newest recording was processed a second
+// press silently processed the PREVIOUS unprocessed one (2026-12-08: a 6.7 h recording
+// from the day before). Older recordings are processed from the История rail only.
+let newestRecordingId = null;
+
+// The pending entry #processLatestBtn targets, or null: the newest recording of this
+// session while it is still in the queue. Gone from the queue after a successful run.
 function latestPendingRecording() {
-  const list = state.pendingRecordings || [];
-  return list.length ? list[list.length - 1] : null;
+  if (newestRecordingId == null) return null;
+  return (state.pendingRecordings || []).find((it) => it.id === newestRecordingId) || null;
 }
 
 // Gated identically to processPendingRecording — can't hijack an active recording or
@@ -1485,7 +1488,15 @@ function refreshProcessLatestBtn() {
   const item = latestPendingRecording();
   const canRun = !state.recording && !state.processing && !awaitingRecorded &&
     !!item && item.status !== "running";
-  $("processLatestBtn").disabled = !canRun;
+  const btn = $("processLatestBtn");
+  btn.disabled = !canRun;
+  // Names its target, so a press can never be a guess about WHICH recording runs.
+  const time = item ? formatStampTime(item.stamp || item.id) : "";
+  btn.textContent = time ? `▶ Обработать запись ${time}` : "▶ Обработать";
+  // Newest recording of the session left the queue without a ✕ → it was processed.
+  const processed = newestRecordingId != null && !item;
+  $("processLatestHint").classList.toggle("hidden",
+    !processed || state.recording || awaitingRecorded);
 }
 $("processLatestBtn").addEventListener("click", processLatestRecording);
 
@@ -1495,6 +1506,7 @@ function deletePendingRecording(idx) {
   const item = state.pendingRecordings[idx];
   if (!item || item.status === "running") return;
   state.pendingRecordings.splice(idx, 1);
+  if (item.id === newestRecordingId) newestRecordingId = null; // deleted, not processed — no hint
   renderRail();
   // L7 arch-audit: main.js now reports honestly when the on-disk session dir
   // failed to actually delete (used to always look like a clean success) —
@@ -1532,8 +1544,9 @@ function finishPendingItem(outcome) {
   const idx = (state.pendingRecordings || []).findIndex((it) => it.id === id);
   if (idx < 0) return false;
   if (outcome === "done") {
+    // Row only: main.js drops the manifest entry itself once the process exits
+    // (dropProcessedPending) — it refuses a remove while the process is still alive.
     state.pendingRecordings.splice(idx, 1);
-    window.api.removePendingRecording(id);
   } else {
     state.pendingRecordings[idx].status = "failed";
   }
@@ -1742,6 +1755,7 @@ window.api.onRecordEvent((ev) => {
         mixed: ev.file, mic: ev.mic, system: ev.system, tracks: ev.tracks,
         status: "pending",
       });
+      newestRecordingId = ev.id;
       awaitingRecorded = false; // this recording landed — #processLatestBtn may target it now
       renderRail();
     }
@@ -2160,16 +2174,33 @@ function recordingBaseStamp(it) {
 // stamp ("2026-07-07-123456", 17 chars) or a still-pending recording's stamp
 // ("2026-07-07T12-34-56-x9k2" — a literal "T" at index 10 distinguishes it). Returns
 // null on anything unparseable — callers sort those last rather than crashing.
+// The two namespaces differ in zone: a note stamp is local time (backend.py's
+// datetime.now()), a pending recording's stamp is UTC (main.js's toISOString()).
+// Reading the UTC one as local showed a 12:58 recording as 09:58 in Moscow.
 function parseAnyStamp(stamp) {
   const s = String(stamp || "");
   if (s.length < 17) return null;
-  const m = (s.length >= 19 && s[10] === "T")
+  const utc = s.length >= 19 && s[10] === "T";
+  const m = utc
     ? /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/.exec(s)
     : /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(s);
   if (!m) return null;
   const [, y, mo, d, h, mi, se] = m;
-  const date = new Date(+y, +mo - 1, +d, +h, +mi, +se); // local ctor — no UTC shift
+  const date = utc
+    ? new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +se))
+    : new Date(+y, +mo - 1, +d, +h, +mi, +se);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+// Any stamp as a local note-style stamp ("2026-07-07-123456"), so a pending recording
+// lands under its local day in the rail's date headers and date filter (both slice the
+// first 10 chars). Unparseable input comes back unchanged.
+function localStamp(stamp) {
+  const d = parseAnyStamp(stamp);
+  if (!d) return stamp;
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-` +
+    `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 // "HH:MM" time-of-day for a rail row's meta line (design "Вариант A" — history-audio-a.html).
@@ -2263,7 +2294,7 @@ function buildRecordings() {
   });
 
   (state.pendingRecordings || []).forEach((p, idx) => {
-    recordings.push({ kind: "pending", baseStamp: p.stamp || p.id, pendingItem: p, pendingIdx: idx });
+    recordings.push({ kind: "pending", baseStamp: localStamp(p.stamp || p.id), pendingItem: p, pendingIdx: idx });
   });
 
   recordings.sort((a, b) => {

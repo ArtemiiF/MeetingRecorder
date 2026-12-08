@@ -555,6 +555,10 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
    nested here as one flex item among others it would sit visually offset from
    #processLatestBtn/#timer. Neutralized only in this context. */
 .record-action-bar .run-row { margin: 0; justify-content: flex-start; }
+/* Own row under the button + timer, so the timer never jumps when the hint appears. */
+.process-latest-hint { color: var(--muted); font-size: 12px; flex-basis: 100%; order: 1; }
+/* Hidden together with its button (import tab, История reprocess hide the button only). */
+#processLatestBtn.hidden + .process-latest-hint { display: none; }
 @media (min-width: 1100px) {
   main:has(> #view-record:not(.hidden)) { max-width: 1200px; }
   .record-layout { display: flex; gap: 20px; align-items: flex-start; }

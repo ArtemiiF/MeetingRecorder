@@ -534,6 +534,99 @@ test("#processLatestBtn: disabled while state.processing is true, even when the 
     "state.processing alone must disable the button, even though the latest item (r2) is still 'pending'");
 });
 
+// 2026-12-08 incident: the newest recording was processed (LM Studio down, no summary),
+// a second press then processed the PREVIOUS unprocessed recording (a 6.7 h one from the
+// day before). The button targets only the newest recording of this session; once that
+// one is processed it goes inactive and points to «Переобработать» instead.
+test("#processLatestBtn: after the newest recording is processed it never falls back to an older pending one", async () => {
+  const opts = [];
+  const { window, $, handlers } = await boot({
+    processAudio: async (o) => { opts.push(o); return { ok: true }; },
+  });
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
+  handlers.record({ event: "recorded", id: "r2", name: "Запись 2", file: "/tmp/mixed2.wav", mic: null, system: null, tracks: 1 });
+  assert.equal($("processLatestHint").classList.contains("hidden"), true, "no hint while the newest recording waits");
+  $("processLatestBtn").click(); await tick(window);
+  handlers.process({ event: "done", note: "/n2.md", audio: "/vault/m2.wav", transcript: "t", summary: "" });
+  await tick(window);
+  assert.equal($("processLatestBtn").disabled, true, "must not re-target the older r1");
+  assert.equal($("processLatestHint").classList.contains("hidden"), false, "hint points to «Переобработать»");
+  $("processLatestBtn").click(); await tick(window);
+  assert.deepEqual(opts.map((o) => o.audioFile), ["/tmp/mixed2.wav"]);
+});
+
+test("#processLatestBtn: recordings restored from the queue after a restart are never its target", async () => {
+  const { $ } = await boot({
+    listPendingRecordings: async () => [
+      { id: "2026-07-01T10-00-00-a1b2", name: "Запись старая", stamp: "2026-07-01T10-00-00-a1b2", mixed: "/rec/old/mixed.wav", mic: null, system: null, tracks: 1 },
+    ],
+  });
+  assert.equal($("processLatestBtn").disabled, true, "an old recording is processed from История, not by this button");
+  assert.equal($("processLatestHint").classList.contains("hidden"), true);
+});
+
+test("#processLatestBtn: deleting the newest recording (✕) disables it — no fallback, no hint", async () => {
+  const { window, $, handlers } = await boot();
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
+  handlers.record({ event: "recorded", id: "r2", name: "Запись 2", file: "/tmp/mixed2.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  $("historyList").querySelectorAll(".rail-item.pending")[1].querySelector(".pending-del-btn").click();
+  await tick(window);
+  assert.equal($("processLatestBtn").disabled, true);
+  assert.equal($("processLatestHint").classList.contains("hidden"), true);
+});
+
+test("#processLatestBtn: a failed run of the newest recording leaves it the target for a retry", async () => {
+  const opts = [];
+  const { window, $, handlers } = await boot({
+    processAudio: async (o) => { opts.push(o); return { ok: true }; },
+  });
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
+  $("processLatestBtn").click(); await tick(window);
+  handlers.process({ event: "error", msg: "boom" });
+  await tick(window);
+  assert.equal($("processLatestBtn").disabled, false);
+  assert.equal($("processLatestHint").classList.contains("hidden"), true);
+  $("processLatestBtn").click(); await tick(window);
+  assert.deepEqual(opts.map((o) => o.audioFile), ["/tmp/mixed1.wav", "/tmp/mixed1.wav"]);
+});
+
+// A recording's id is a UTC stamp (main.js: new Date().toISOString()). Moscow pins the
+// zone so the test fails the same way on a UTC CI runner as on the owner's Mac.
+async function withTZ(tz, fn) {
+  const prev = process.env.TZ;
+  process.env.TZ = tz;
+  try { await fn(); } finally {
+    if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev;
+  }
+}
+
+test("#processLatestBtn names its target by the recording's local time", async () => {
+  await withTZ("Europe/Moscow", async () => {
+    const { $, handlers } = await boot();
+    handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "Запись", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
+    assert.equal($("processLatestBtn").textContent, "▶ Обработать запись 12:58");
+  });
+});
+
+test("history rail: a pending recording shows its local time, not the UTC one in its id", async () => {
+  await withTZ("Europe/Moscow", async () => {
+    const { window, $, handlers } = await boot({ listHistory: async () => [] });
+    handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "Запись", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
+    await tick(window);
+    assert.match($("historyList").querySelector(".rail-item.pending .rail-pending-meta").textContent, /^12:58/);
+  });
+});
+
+test("history rail: a pending recording made after local midnight sits under its local day", async () => {
+  await withTZ("Europe/Moscow", async () => {
+    const { window, $, handlers } = await boot({ listHistory: async () => [] });
+    handlers.record({ event: "recorded", id: "2026-12-07T22-30-00-abcd", name: "Запись", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
+    await tick(window);
+    assert.match($("historyList").querySelector(".rail-date-header").textContent, /^8 декабря/);
+  });
+});
+
 test("import-mode origin: a multi-file queue reports 'batch', a single pick reports 'file'", async () => {
   const opts = [];
   const { window, $ } = await boot({
@@ -5056,15 +5149,20 @@ test("BLOCKER LOCK: a recording finishing during an active processing run must n
   assert.deepEqual(calls, ["/rec/r1/mixed.wav"], "r2 finishing must not trigger any processing on its own");
 
   // r1's run finishes for real — must remove r1 (the one ACTUALLY processed), never r2.
+  // The manifest entry itself is dropped by main.js once the process exits.
   handlers.process({ event: "done", note: "/n1.md", audio: "/rec/r1/mixed.wav", transcript: "t1", summary: "s1" });
   await tick(window);
-  assert.deepEqual(removed, ["r1"], "must remove the recording that was actually processed (r1), never r2");
+  assert.deepEqual(removed, [], "the renderer must not ask to remove anything on done");
   const rows = $("historyList").querySelectorAll(".queue-item");
   assert.equal(rows.length, 1, "r2 must still be waiting — it was never processed");
   assert.equal(rows[0].querySelector(".queue-name").textContent, "Запись 2");
 });
 
-test("pending recordings: per-row ▶ success removes the row and calls removePendingRecording(id)", async () => {
+// main.js refuses remove-pending-recording while procProc is alive, and "done" always
+// arrives before the backend process exits — so a renderer-side remove on done never
+// took effect (pending.json kept every processed recording since 2026-07-19). main.js
+// now drops the entry itself in process-audio's onClose; the renderer only updates its row.
+test("pending recordings: per-row ▶ success removes the row without calling removePendingRecording", async () => {
   const removed = [];
   const { window, $, handlers } = await boot({
     processAudio: async () => ({ ok: true }),
@@ -5080,8 +5178,17 @@ test("pending recordings: per-row ▶ success removes the row and calls removePe
   playBtn.click(); await tick(window);
   handlers.process({ event: "done", note: "/n.md", audio: "/rec/r1/mixed.wav", transcript: "t", summary: "s" });
   await tick(window);
-  assert.deepEqual(removed, ["r1"]);
+  assert.deepEqual(removed, []);
   assert.equal($("historyList").querySelectorAll(".queue-item").length, 0);
+});
+
+test("main.js: process-audio drops the processed recording from the pending manifest after the process exits", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const handler = mainSrc.match(/ipcMain\.handle\("process-audio"[\s\S]*?\n\}\);/)[0];
+  assert.match(handler, /if \(ev\.event === EVENTS\.DONE\) \{ doneNote = ev\.note; doneAudio = ev\.audio; \}/);
+  const onClose = handler.slice(handler.indexOf("(code, stderr) =>"));
+  assert.match(onClose, /procProc = null;[\s\S]*if \(doneNote\) dropProcessedPending\(audioFile, doneAudio\);/,
+    "drop runs in onClose, after procProc is cleared — not on the done event");
 });
 
 test("pending recordings: a failed run leaves the row with status failed and keeps it (retry via ▶ stays available)", async () => {
