@@ -21,7 +21,7 @@ const {
   resolvePythonBin, resolveFfmpegBin, resolveResourcePath, resolveAudioTeeBin, resolveAssetPath, backendInstallStatus,
   parseFfmpegVersion,
   whisperModelDir, vadJitPath, diarizationModelDirs, appReadinessStatus,
-  cleanupPartialModelCache, modelCacheDirsFor, dirSizeBytes, compareVersions, pickUpdateAsset,
+  cleanupPartialModelCache, modelCacheDirsFor, dirSizeBytes, compareVersions, pickUpdateAsset, lmModelChoices,
 } = require("./lib/mainutil");
 // M4 arch-audit: single source of truth for backend.py's event-name protocol —
 // see lib/events.js's own comment for the cross-lock this closes.
@@ -438,26 +438,23 @@ ipcMain.handle("preflight", async () => {
   };
 });
 
-// Live LM Studio model inventory for the settings fastModel/mainModel dropdowns —
-// fetched fresh each time the settings overlay opens (renderer's populateLmModelOptions,
-// no polling). /api/v0/models (LM Studio's extended endpoint) carries a "type" field
-// that plain /v1/models lacks, letting us filter out embedding models honestly instead
-// of guessing from the id string. Any failure (LM Studio down, timeout, bad JSON)
-// degrades silently to [] — the settings inputs stay usable as plain text, no error dialog.
+// Live LM Studio model inventory for the settings fastModel/mainModel selects —
+// fetched fresh each time the settings overlay opens or «Обновить список» is clicked
+// (renderer's populateLmModelOptions, no polling). /api/v0/models (LM Studio's extended
+// endpoint) lists every downloaded model with "type" and "state" fields that plain
+// /v1/models lacks; lmModelChoices drops embeddings and keeps the loaded flag. Any
+// failure (LM Studio down, timeout, bad JSON) answers { ok: false } — the renderer
+// then says LM Studio is not answering and keeps the saved choice, no error dialog.
 ipcMain.handle("list-lm-models", async () => {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 3000);
     const r = await fetch("http://localhost:1234/api/v0/models", { signal: ctrl.signal });
     clearTimeout(t);
-    if (!r.ok) return [];
-    const data = await r.json();
-    const models = (data && data.data) || [];
-    return models
-      .filter((m) => m && m.type !== "embeddings" && m.id)
-      .map((m) => m.id);
+    if (!r.ok) return { ok: false, models: [] };
+    return { ok: true, models: lmModelChoices(await r.json()) };
   } catch {
-    return [];
+    return { ok: false, models: [] };
   }
 });
 

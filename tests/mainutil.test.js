@@ -17,7 +17,7 @@ const {
   parseFfmpegVersion,
   hfCacheDir, whisperModelDir, vadJitPath, diarizationModelDirs, appReadinessStatus,
   modelCacheDirsFor, cleanupPartialModelCache, dirSizeBytes,
-  compareVersions, pickUpdateAsset,
+  compareVersions, pickUpdateAsset, lmModelChoices,
 } = require("../lib/mainutil");
 const { EVENT_NAMES, EVENTS } = require("../lib/events");
 
@@ -1272,4 +1272,24 @@ test("paraDestinationDir: missing folders map falls back to the raw category key
   assert.deepEqual(
     paraDestinationDir({ category: "archives", stamp: "2026-07-19-100000" }),
     ["archives", "2026", "07"]);
+});
+
+test("lmModelChoices: keeps text models in LM Studio order, drops embeddings, marks loaded ones", () => {
+  const data = { data: [
+    { id: "qwen3.5-9b", type: "vlm", state: "not-loaded" },
+    { id: "text-embedding-nomic-embed-text-v1.5", type: "embeddings", state: "loaded" },
+    { id: "google/gemma-3-4b", type: "llm", state: "loaded" },
+  ] };
+  assert.deepEqual(lmModelChoices(data), [
+    { id: "qwen3.5-9b", loaded: false },
+    { id: "google/gemma-3-4b", loaded: true },
+  ]);
+});
+
+test("lmModelChoices: skips entries without an id and survives a malformed answer", () => {
+  assert.deepEqual(lmModelChoices({ data: [null, { type: "llm" }, { id: "", type: "llm" }, { id: "m", type: "llm" }] }),
+    [{ id: "m", loaded: false }]);
+  assert.deepEqual(lmModelChoices(null), []);
+  assert.deepEqual(lmModelChoices({}), []);
+  assert.deepEqual(lmModelChoices({ data: "oops" }), []);
 });

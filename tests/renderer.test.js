@@ -57,7 +57,7 @@ async function boot(apiOverrides = {}) {
     removePendingRecording: async () => ({ ok: true }),
     processAudio: async () => ({ ok: true }),
     cancelProcess: async () => ({ ok: true }),
-    listLmModels: async () => ([]),
+    listLmModels: async () => ({ ok: false, models: [] }),
     getModels: async () => ([
       { id: "whisper", label: "MLX Whisper (large-v3-turbo)", size_mb: 1500, needs_token: false, cached: true, locked: false },
       { id: "vad", label: "Silero VAD", size_mb: 35, needs_token: false, cached: false, locked: false },
@@ -1943,15 +1943,25 @@ test("fastModel defaults to '' when absent from presets", async () => {
   assert.equal($("fastModel").value, "");
 });
 
-test("changing fastModel input persists with fastModel in savePresets payload", async () => {
+test("choosing a fastModel from the list persists it, and the default entry persists ''", async () => {
   let saved = null;
-  const { $, window } = await boot({ savePresets: async (data) => { saved = data; return true; } });
+  const { $, window } = await boot({
+    savePresets: async (data) => { saved = data; return true; },
+    listLmModels: async () => ({ ok: true, models: [{ id: "google/gemma-3-4b", loaded: false }] }),
+  });
+  await tick(window);
+  $("settingsOpen").click();
   await tick(window);
   $("fastModel").value = "google/gemma-3-4b";
+  assert.equal($("fastModel").value, "google/gemma-3-4b", "the model is not in the list");
   $("fastModel").dispatchEvent(new window.Event("change"));
   await tick(window);
   assert.ok(saved, "savePresets was not called");
   assert.equal(saved.fastModel, "google/gemma-3-4b");
+  $("fastModel").value = "";
+  $("fastModel").dispatchEvent(new window.Event("change"));
+  await tick(window);
+  assert.equal(saved.fastModel, "");
 });
 
 test("fastModel is forwarded to processAudio when running", async () => {
@@ -1991,15 +2001,25 @@ test("mainModel defaults to '' when absent from presets", async () => {
   assert.equal($("mainModel").value, "");
 });
 
-test("changing mainModel input persists with mainModel in savePresets payload", async () => {
+test("choosing a mainModel from the list persists it, and the default entry persists ''", async () => {
   let saved = null;
-  const { $, window } = await boot({ savePresets: async (data) => { saved = data; return true; } });
+  const { $, window } = await boot({
+    savePresets: async (data) => { saved = data; return true; },
+    listLmModels: async () => ({ ok: true, models: [{ id: "qwen/qwen3.5-9b", loaded: false }] }),
+  });
+  await tick(window);
+  $("settingsOpen").click();
   await tick(window);
   $("mainModel").value = "qwen/qwen3.5-9b";
+  assert.equal($("mainModel").value, "qwen/qwen3.5-9b", "the model is not in the list");
   $("mainModel").dispatchEvent(new window.Event("change"));
   await tick(window);
   assert.ok(saved, "savePresets was not called");
   assert.equal(saved.mainModel, "qwen/qwen3.5-9b");
+  $("mainModel").value = "";
+  $("mainModel").dispatchEvent(new window.Event("change"));
+  await tick(window);
+  assert.equal(saved.mainModel, "");
 });
 
 test("mainModel is forwarded to processAudio when running", async () => {
@@ -2146,34 +2166,112 @@ test("mainModel is forwarded to paraSearch when asking a question", async () => 
   assert.equal(capturedMainModel, "qwen/qwen3.5-9b");
 });
 
-// ── LM Studio model dropdowns (fastModel/mainModel datalists) ────────────────
+// ── LM Studio model lists (fastModel/mainModel selects) ─────────────────────
 
-test("opening settings populates the fastModel/mainModel datalists from the listLmModels IPC", async () => {
+const optionValues = (sel) => [...sel.options].map((o) => o.value);
+const optionTexts = (sel) => [...sel.options].map((o) => o.textContent);
+
+test("model lists: before LM Studio is asked, each list holds the default entry and the saved model", async () => {
+  let calls = 0;
   const { $, window } = await boot({
-    listLmModels: async () => (["google/gemma-3-4b", "qwen/qwen3.5-9b"]),
+    getPresets: async () => ({
+      presets: [], defaultOutDir: "/tmp", hfToken: "", language: "ru", fastModel: "google/gemma-3-4b",
+    }),
+    listLmModels: async () => { calls++; return { ok: true, models: [] }; },
   });
   await tick(window);
-  assert.equal($("fastModelOptions").children.length, 0, "datalist starts empty");
-  $("settingsOpen").click();
-  await tick(window);
-  const fastOpts = [...$("fastModelOptions").children].map((o) => o.value);
-  const mainOpts = [...$("mainModelOptions").children].map((o) => o.value);
-  assert.deepEqual(fastOpts, ["google/gemma-3-4b", "qwen/qwen3.5-9b"]);
-  assert.deepEqual(mainOpts, ["google/gemma-3-4b", "qwen/qwen3.5-9b"]);
+  assert.equal(calls, 0, "LM Studio is asked only when settings open");
+  assert.deepEqual(optionValues($("fastModel")), ["", "google/gemma-3-4b"]);
+  assert.deepEqual(optionTexts($("fastModel")), ["По умолчанию — загруженная в LM Studio", "google/gemma-3-4b"]);
+  assert.equal($("fastModel").value, "google/gemma-3-4b");
+  assert.deepEqual(optionValues($("mainModel")), [""]);
+  assert.equal($("mainModel").value, "");
+  assert.equal($("lmModelsStatus").textContent, "");
 });
 
-test("listLmModels failure degrades to empty datalists — no crash, inputs stay plain-text usable", async () => {
+test("opening settings fills both lists from LM Studio: default first, then models in LM Studio order, loaded ones marked", async () => {
   const { $, window } = await boot({
-    listLmModels: async () => { throw new Error("LM Studio unreachable"); },
+    listLmModels: async () => ({ ok: true, models: [
+      { id: "qwen3.5-9b", loaded: false },
+      { id: "google/gemma-3-4b", loaded: true },
+    ] }),
   });
   await tick(window);
   $("settingsOpen").click();
   await tick(window);
-  assert.equal($("fastModelOptions").children.length, 0);
-  assert.equal($("mainModelOptions").children.length, 0);
-  // the input itself stays a normal usable text field regardless
-  $("fastModel").value = "typed/manually";
-  assert.equal($("fastModel").value, "typed/manually");
+  for (const id of ["fastModel", "mainModel"]) {
+    assert.deepEqual(optionValues($(id)), ["", "qwen3.5-9b", "google/gemma-3-4b"]);
+    assert.deepEqual(optionTexts($(id)),
+      ["По умолчанию — загруженная в LM Studio", "qwen3.5-9b", "google/gemma-3-4b · загружена"]);
+    assert.equal($(id).value, "");
+  }
+  assert.equal($("lmModelsStatus").textContent, "");
+});
+
+test("a saved model that LM Studio no longer has stays selected, marked «нет в LM Studio»", async () => {
+  const { $, window } = await boot({
+    getPresets: async () => ({
+      presets: [], defaultOutDir: "/tmp", hfToken: "", language: "ru", mainModel: "google/gemma-4-26b-a4b-qat",
+    }),
+    listLmModels: async () => ({ ok: true, models: [{ id: "google/gemma-3-4b", loaded: false }] }),
+  });
+  await tick(window);
+  $("settingsOpen").click();
+  await tick(window);
+  assert.deepEqual(optionValues($("mainModel")), ["", "google/gemma-3-4b", "google/gemma-4-26b-a4b-qat"]);
+  assert.equal(optionTexts($("mainModel"))[2], "google/gemma-4-26b-a4b-qat · нет в LM Studio");
+  assert.equal($("mainModel").value, "google/gemma-4-26b-a4b-qat");
+});
+
+test("LM Studio down: the status says so, the saved model stays unmarked, and «Обновить список» asks again", async () => {
+  let up = false;
+  let calls = 0;
+  const { $, window } = await boot({
+    getPresets: async () => ({
+      presets: [], defaultOutDir: "/tmp", hfToken: "", language: "ru", fastModel: "google/gemma-3-4b",
+    }),
+    listLmModels: async () => {
+      calls++;
+      return up ? { ok: true, models: [{ id: "google/gemma-3-4b", loaded: true }] } : { ok: false, models: [] };
+    },
+  });
+  await tick(window);
+  $("settingsOpen").click();
+  await tick(window);
+  assert.equal(calls, 1);
+  assert.match($("lmModelsStatus").textContent, /LM Studio не отвечает/);
+  assert.deepEqual(optionTexts($("fastModel")), ["По умолчанию — загруженная в LM Studio", "google/gemma-3-4b"]);
+  assert.equal($("fastModel").value, "google/gemma-3-4b");
+  up = true;
+  $("lmModelsRefresh").click();
+  await tick(window);
+  assert.equal(calls, 2);
+  assert.equal($("lmModelsStatus").textContent, "");
+  assert.deepEqual(optionTexts($("fastModel")), ["По умолчанию — загруженная в LM Studio", "google/gemma-3-4b · загружена"]);
+  assert.equal($("fastModel").value, "google/gemma-3-4b");
+});
+
+test("LM Studio up with no text models: the status says to download one", async () => {
+  const { $, window } = await boot({ listLmModels: async () => ({ ok: true, models: [] }) });
+  await tick(window);
+  $("settingsOpen").click();
+  await tick(window);
+  assert.match($("lmModelsStatus").textContent, /нет моделей для текста/);
+  assert.deepEqual(optionValues($("fastModel")), [""]);
+});
+
+test("listLmModels throwing is treated as LM Studio down — no crash, the saved model stays", async () => {
+  const { $, window } = await boot({
+    getPresets: async () => ({
+      presets: [], defaultOutDir: "/tmp", hfToken: "", language: "ru", mainModel: "qwen/qwen3.5-9b",
+    }),
+    listLmModels: async () => { throw new Error("IPC failed"); },
+  });
+  await tick(window);
+  $("settingsOpen").click();
+  await tick(window);
+  assert.match($("lmModelsStatus").textContent, /LM Studio не отвечает/);
+  assert.equal($("mainModel").value, "qwen/qwen3.5-9b");
 });
 
 // ── settings overlay: hfToken/authorName/outDir relocation + outDir auto-follow ──
@@ -3613,13 +3711,14 @@ test("main.js: para-file validates root against the server's OWN configured PARA
   assert.match(paraFile, /if \(!isPathInsideRoots\(destDir, \[resolvedRoot\]\)\)/);
 });
 
-test("main.js: list-lm-models IPC GETs LM Studio's /api/v0/models with a 3s timeout, filters out embeddings, and degrades to [] on failure", () => {
+test("main.js: list-lm-models IPC GETs LM Studio's /api/v0/models with a 3s timeout, answers { ok, models } via lmModelChoices, and { ok: false } on failure", () => {
   const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
   const handler = mainSrc.match(/ipcMain\.handle\("list-lm-models"[\s\S]*?\n\}\);/)[0];
   assert.match(handler, /localhost:1234\/api\/v0\/models/);
   assert.match(handler, /setTimeout\(\(\) => ctrl\.abort\(\), 3000\)/);
-  assert.match(handler, /m\.type !== "embeddings"/);
-  assert.match(handler, /catch \{\s*\n\s*return \[\];\s*\n\s*\}/);
+  assert.match(handler, /if \(!r\.ok\) return \{ ok: false, models: \[\] \};/);
+  assert.match(handler, /return \{ ok: true, models: lmModelChoices\(await r\.json\(\)\) \};/);
+  assert.match(handler, /catch \{\s*\n\s*return \{ ok: false, models: \[\] \};\s*\n\s*\}/);
 });
 
 // ── setup gate (hard wall) ───────────────────────────────────────────────────
