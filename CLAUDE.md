@@ -9,7 +9,7 @@ Electron: `main.js` (main-процесс, IPC-хендлеры, запись/м�
 - `npm test` — JS (`node --test tests/mainutil.test.js tests/renderer.test.js`) + PY (`pytest tests/`). Оба набора мокают внешние side-effects (subprocess/ffmpeg/electron) — быстрые, без реального аудио/сети.
 - `npm run test:js` / `npm run test:py` — по отдельности.
 - `npm run test:e2e` (`e2e/boot.test.js`) — **отдельно**, не входит в `npm test`. Гоняет собранный `.app`, не dev-чекаут: `npx electron-builder --mac --arm64 --dir` → `dist/mac-arm64/Meeting Recorder.app`, драйвер playwright-core `_electron.launch`. Изолированный userData через `MEETING_RECORDER_USER_DATA` (main.js) — без него читает/пишет реальный userData разработчика. Ловит целый класс asar-паковочных багов (main-процесс падает на require() ДО первого окна) — юнит/интеграционные тесты этого не видят, т.к. никогда не запускают реальный `.app`.
-- CI: `.github/workflows/ci.yml` — `js-tests`/`py-tests` (ubuntu, параллельно) + `e2e-boot` (macos-14, собирает `--dir` и гоняет `test:e2e`) + `check-version`/`release` (мержи в main с новой версией).
+- CI: `.github/workflows/ci.yml` — `js-tests`/`py-tests` (ubuntu, параллельно) + `e2e-boot` (macos-latest, собирает `--dir` и гоняет `test:e2e`) + `check-version`/`release` (мержи в main с новой версией).
 
 ## Жёсткие конвенции
 
