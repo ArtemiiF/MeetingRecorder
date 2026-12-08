@@ -97,7 +97,7 @@ SQLite-индекс, presets/manifest-слой, весь renderer, Obsidian-вы
 
 ## Фаза 7. CI и e2e
 
-- `.github/workflows/ci.yml`: джобы на `macos-14` / `macos-latest`; добавить `windows-latest` в матрицу для JS- и py-тестов.
+- `.github/workflows/ci.yml`: джобы на `macos-latest`; добавить `windows-latest` в матрицу для JS- и py-тестов.
 - `e2e/boot.test.js:22-23` захардкожен `dist/mac-arm64/Meeting Recorder.app` — ветвление на `dist/win-unpacked/Meeting Recorder.exe`. Именно этот тест ловит весь asar-класс багов, на win он нужнее всего.
 
 ---
