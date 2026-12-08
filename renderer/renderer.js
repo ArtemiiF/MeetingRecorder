@@ -623,7 +623,7 @@ window.api.onAppUpdateEvent((ev) => {
 });
 
 // settings / readiness modal
-function openSettings() { $("settingsOverlay").classList.remove("hidden"); refreshPreflight(); refreshBackendStatus(); refreshModels(); checkAppUpdate(); }
+function openSettings() { $("settingsOverlay").classList.remove("hidden"); refreshPreflight(); refreshBackendStatus(); refreshModels(); checkAppUpdate(); populateLmModelOptions(); }
 function closeSettings() { $("settingsOverlay").classList.add("hidden"); }
 $("settingsOpen").addEventListener("click", openSettings);
 $("settingsClose").addEventListener("click", closeSettings);
@@ -696,8 +696,7 @@ async function init() {
   $("themeSelect").value = state.theme;
   applyTheme();
   $("authorName").value = state.authorName;
-  $("fastModel").value = state.fastModel;
-  $("mainModel").value = state.mainModel;
+  renderModelSelects();
   $("glossary").value = state.glossary;
   renderGlossaryChips();
   renderGlossarySuggestions();
@@ -862,31 +861,57 @@ $("mainModel").addEventListener("change", (e) => {
   persistPresets();
 });
 
-// LM Studio model inventory for the fastModel/mainModel <datalist> suggestions — fetched
-// fresh every time the settings overlay opens (never polled). Registered as its OWN
-// settingsOpen click listener rather than folded into openSettings() itself, so this
-// stays clear of that function's body while other in-flight branches touch it.
-// list-lm-models degrades to [] on any LM Studio failure (see main.js) — an empty
-// datalist just means no suggestions; both inputs stay plain, freely-typable text fields.
-async function populateLmModelOptions() {
-  let ids;
-  try {
-    ids = await window.api.listLmModels();
-  } catch {
-    ids = [];
+// LM Studio's model list for the fastModel/mainModel selects. Asked every time
+// settings open and on «Обновить список», never polled; only the list is read,
+// no model gets loaded. null — not asked yet in this session, else { ok, models }
+// with models as [{ id, loaded }] (main.js list-lm-models).
+let lmModels = null;
+// Number of the latest ask: an older answer that arrives late is dropped.
+let lmModelsAsk = 0;
+
+// A select always offers the default entry ("" — whatever model LM Studio has
+// loaded) and the saved value, even when LM Studio is down or no longer has
+// that model, so opening settings never silently drops a saved choice.
+function renderModelSelect(id, saved) {
+  const sel = $(id);
+  const models = (lmModels && lmModels.models) || [];
+  sel.innerHTML = "";
+  const add = (value, text) => {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = text;
+    sel.appendChild(o);
+  };
+  add("", "По умолчанию — загруженная в LM Studio");
+  models.forEach((m) => add(m.id, m.loaded ? `${m.id} · загружена` : m.id));
+  if (saved && !models.some((m) => m.id === saved)) {
+    add(saved, lmModels && lmModels.ok ? `${saved} · нет в LM Studio` : saved);
   }
-  ids = ids || [];
-  for (const listId of ["fastModelOptions", "mainModelOptions"]) {
-    const dl = $(listId);
-    dl.innerHTML = "";
-    ids.forEach((id) => {
-      const o = document.createElement("option");
-      o.value = id;
-      dl.appendChild(o);
-    });
-  }
+  sel.value = saved;
 }
-$("settingsOpen").addEventListener("click", populateLmModelOptions);
+
+function renderModelSelects() {
+  renderModelSelect("fastModel", state.fastModel);
+  renderModelSelect("mainModel", state.mainModel);
+  let status = "";
+  if (lmModels && !lmModels.ok) status = "LM Studio не отвечает на :1234. Запусти его и нажми «Обновить список».";
+  else if (lmModels && !lmModels.models.length) status = "В LM Studio нет текстовых моделей. Скачай модель и нажми «Обновить список».";
+  $("lmModelsStatus").textContent = status;
+}
+
+async function populateLmModelOptions() {
+  const ask = ++lmModelsAsk;
+  let res;
+  try {
+    res = await window.api.listLmModels();
+  } catch {
+    res = null;
+  }
+  if (ask !== lmModelsAsk) return;
+  lmModels = res && Array.isArray(res.models) ? { ok: !!res.ok, models: res.models } : { ok: false, models: [] };
+  renderModelSelects();
+}
+$("lmModelsRefresh").addEventListener("click", populateLmModelOptions);
 
 // Textarea accepts either a comma- OR newline-separated paste ("Импорт/экспорт
 // текстом") — parseGlossaryTerms already splits on both, and routing through
