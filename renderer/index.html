@@ -380,15 +380,16 @@
 
       <section class="modal-sec">
         <h3>Модели LM Studio <button id="lmModelsRefresh" class="btn small">⟳ Обновить список</button></h3>
+        <p class="hint">В списках — модели, скачанные в LM Studio. «По умолчанию» — та модель, что сейчас загружена в LM Studio.</p>
         <p id="lmModelsStatus" class="hint warn-text"></p>
-        <label>Модель для быстрых задач (коррекция, заголовок, предложения)
+        <label>Модель для быстрых задач
           <select id="fastModel"></select>
         </label>
-        <p class="hint">Механические LLM-вызовы: коррекция словаря, заголовок, предложения терминов. Подойдёт лёгкая модель, например <code>google/gemma-3-4b</code>.</p>
-        <label>Модель для основных задач (сводка, чат по заметкам, PARA-разбор, действия, спикеры)
+        <p class="hint">Коррекция словаря, заголовок, предложения терминов. Подойдёт лёгкая модель, например <code>google/gemma-3-4b</code>.</p>
+        <label>Модель для основных задач
           <select id="mainModel"></select>
         </label>
-        <p class="hint">Сводка встречи, чат по заметкам, PARA-разбор, извлечение действий, определение спикеров. В списке — модели, скачанные в LM Studio. «По умолчанию» — та модель, что сейчас загружена в LM Studio.</p>
+        <p class="hint">Сводка встречи, чат по заметкам, PARA-разбор, извлечение действий, определение спикеров.</p>
       </section>
 
       <section class="modal-sec">

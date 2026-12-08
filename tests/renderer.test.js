@@ -2251,12 +2251,30 @@ test("LM Studio down: the status says so, the saved model stays unmarked, and «
   assert.equal($("fastModel").value, "google/gemma-3-4b");
 });
 
+test("a slow earlier answer does not overwrite a newer one (settings open, then «Обновить список»)", async () => {
+  const pending = [];
+  const { $, window } = await boot({
+    listLmModels: () => new Promise((resolve) => pending.push(resolve)),
+  });
+  await tick(window);
+  $("settingsOpen").click();
+  $("lmModelsRefresh").click();
+  await tick(window);
+  assert.equal(pending.length, 2);
+  pending[1]({ ok: true, models: [{ id: "google/gemma-3-4b", loaded: true }] });
+  await tick(window);
+  pending[0]({ ok: false, models: [] });
+  await tick(window);
+  assert.equal($("lmModelsStatus").textContent, "");
+  assert.deepEqual(optionValues($("fastModel")), ["", "google/gemma-3-4b"]);
+});
+
 test("LM Studio up with no text models: the status says to download one", async () => {
   const { $, window } = await boot({ listLmModels: async () => ({ ok: true, models: [] }) });
   await tick(window);
   $("settingsOpen").click();
   await tick(window);
-  assert.match($("lmModelsStatus").textContent, /нет моделей для текста/);
+  assert.match($("lmModelsStatus").textContent, /нет текстовых моделей/);
   assert.deepEqual(optionValues($("fastModel")), [""]);
 });
 
@@ -3717,7 +3735,8 @@ test("main.js: list-lm-models IPC GETs LM Studio's /api/v0/models with a 3s time
   assert.match(handler, /localhost:1234\/api\/v0\/models/);
   assert.match(handler, /setTimeout\(\(\) => ctrl\.abort\(\), 3000\)/);
   assert.match(handler, /if \(!r\.ok\) return \{ ok: false, models: \[\] \};/);
-  assert.match(handler, /return \{ ok: true, models: lmModelChoices\(await r\.json\(\)\) \};/);
+  assert.match(handler, /if \(!data \|\| !Array\.isArray\(data\.data\)\) return \{ ok: false, models: \[\] \};/);
+  assert.match(handler, /return \{ ok: true, models: lmModelChoices\(data\) \};/);
   assert.match(handler, /catch \{\s*\n\s*return \{ ok: false, models: \[\] \};\s*\n\s*\}/);
 });
 

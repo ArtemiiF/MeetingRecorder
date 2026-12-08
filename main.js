@@ -452,7 +452,9 @@ ipcMain.handle("list-lm-models", async () => {
     const r = await fetch("http://localhost:1234/api/v0/models", { signal: ctrl.signal });
     clearTimeout(t);
     if (!r.ok) return { ok: false, models: [] };
-    return { ok: true, models: lmModelChoices(await r.json()) };
+    const data = await r.json();
+    if (!data || !Array.isArray(data.data)) return { ok: false, models: [] };
+    return { ok: true, models: lmModelChoices(data) };
   } catch {
     return { ok: false, models: [] };
   }

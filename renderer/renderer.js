@@ -866,6 +866,8 @@ $("mainModel").addEventListener("change", (e) => {
 // no model gets loaded. null — not asked yet in this session, else { ok, models }
 // with models as [{ id, loaded }] (main.js list-lm-models).
 let lmModels = null;
+// Number of the latest ask: an older answer that arrives late is dropped.
+let lmModelsAsk = 0;
 
 // A select always offers the default entry ("" — whatever model LM Studio has
 // loaded) and the saved value, even when LM Studio is down or no longer has
@@ -893,17 +895,19 @@ function renderModelSelects() {
   renderModelSelect("mainModel", state.mainModel);
   let status = "";
   if (lmModels && !lmModels.ok) status = "LM Studio не отвечает на :1234. Запусти его и нажми «Обновить список».";
-  else if (lmModels && !lmModels.models.length) status = "В LM Studio нет моделей для текста. Скачай модель и нажми «Обновить список».";
+  else if (lmModels && !lmModels.models.length) status = "В LM Studio нет текстовых моделей. Скачай модель и нажми «Обновить список».";
   $("lmModelsStatus").textContent = status;
 }
 
 async function populateLmModelOptions() {
-  let res = null;
+  const ask = ++lmModelsAsk;
+  let res;
   try {
     res = await window.api.listLmModels();
   } catch {
     res = null;
   }
+  if (ask !== lmModelsAsk) return;
   lmModels = res && Array.isArray(res.models) ? { ok: !!res.ok, models: res.models } : { ok: false, models: [] };
   renderModelSelects();
 }
