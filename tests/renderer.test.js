@@ -576,6 +576,29 @@ test("#processLatestBtn: deleting the newest recording (✕) disables it — no 
   assert.equal($("processLatestHint").classList.contains("hidden"), true);
 });
 
+test("#processLatestBtn: a new recording whose mix fails never hands the button back to the older one", async () => {
+  const { window, $, handlers } = await boot();
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
+  $("recBtn").click(); await tick(window); // start r2
+  $("recBtn").click(); await tick(window); // stop r2 — mixing
+  handlers.record({ event: "error", msg: "mix failed" });
+  await tick(window);
+  assert.equal($("processLatestBtn").disabled, true, "r2 never landed — must not fall back to r1");
+  assert.equal($("processLatestBtn").textContent, "▶ Обработать");
+  assert.equal($("processLatestHint").classList.contains("hidden"), true);
+});
+
+test("#processLatestBtn: starting a new recording clears the «Обработано» hint of the previous one", async () => {
+  const { window, $, handlers } = await boot();
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
+  $("processLatestBtn").click(); await tick(window);
+  handlers.process({ event: "done", note: "/n1.md", audio: "/vault/m1.wav", transcript: "t", summary: "" });
+  await tick(window);
+  assert.equal($("processLatestHint").classList.contains("hidden"), false);
+  $("recBtn").click(); await tick(window);
+  assert.equal($("processLatestHint").classList.contains("hidden"), true);
+});
+
 test("#processLatestBtn: a failed run of the newest recording leaves it the target for a retry", async () => {
   const opts = [];
   const { window, $, handlers } = await boot({
@@ -615,6 +638,17 @@ test("history rail: a pending recording shows its local time, not the UTC one in
     handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "Запись", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
     await tick(window);
     assert.match($("historyList").querySelector(".rail-item.pending .rail-pending-meta").textContent, /^12:58/);
+  });
+});
+
+test("history rail: a pending recording's default name shows local date and time, not the UTC id stamp", async () => {
+  await withTZ("Europe/Moscow", async () => {
+    const { window, $, handlers } = await boot({ listHistory: async () => [] });
+    handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "Запись 2026-12-08T09-58-25", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
+    handlers.record({ event: "recorded", id: "2026-12-08T10-30-00-abcd", name: "Планёрка", file: "/tmp/p.wav", mic: null, system: null, tracks: 1 });
+    await tick(window);
+    const names = [...$("historyList").querySelectorAll(".rail-item.pending .queue-name")].map((n) => n.textContent);
+    assert.deepEqual(names.sort(), ["Запись 2026-12-08 12:58", "Планёрка"]);
   });
 });
 

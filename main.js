@@ -973,8 +973,8 @@ ipcMain.handle("list-pending-recordings", async () => {
 });
 
 // Remove one pending recording: delete its permanent session dir + drop the
-// manifest entry. Used both for an explicit user delete and after a pending
-// recording has been processed successfully.
+// manifest entry. Used for an explicit user delete (✕); a successfully processed
+// recording is dropped by dropProcessedPending instead.
 ipcMain.handle("remove-pending-recording", async (_e, id) => {
   // Mirrors delete-history-note/delete-history-recording's own procProc guard: a
   // reprocess run may be actively reading this very entry's mixed.wav (--in) when

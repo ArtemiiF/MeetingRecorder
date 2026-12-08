@@ -1385,6 +1385,15 @@ let pendingBatchSkipIds = new Set();
 // notes/orphans — see buildRecordings/renderRail below). idx is the item's current
 // position in state.pendingRecordings. ▶/✕ semantics are untouched by the audio-first
 // rail redesign (item 3 — ✕ here is remove-pending-recording, not the trash feature).
+// main.js names a recording after its UTC id stamp ("Запись 2026-12-08T09-58-25");
+// that default name is shown with the local date and time instead, matching the row's
+// own time. Any other name is shown as is.
+function pendingDisplayName(item) {
+  const stamp = String(item.stamp || item.id || "");
+  if (item.name !== `Запись ${stamp.slice(0, 19)}` || !parseAnyStamp(stamp)) return item.name;
+  return `Запись ${localStamp(stamp).slice(0, 10)} ${formatStampTime(stamp)}`;
+}
+
 function buildPendingRow(item, idx) {
   const icon = QUEUE_STATUS_ICON[item.status] || "⏳";
   const row = document.createElement("div");
@@ -1395,7 +1404,7 @@ function buildPendingRow(item, idx) {
   // badge text here.
   const badge = item.status === "pending" ? recordingBadge("pending") : "";
   row.innerHTML =
-    `<span class="queue-icon">${icon}</span><span class="queue-name">${escapeHtml(item.name)}</span>` +
+    `<span class="queue-icon">${icon}</span><span class="queue-name">${escapeHtml(pendingDisplayName(item))}</span>` +
     (time || badge ? `<span class="rail-pending-meta">${escapeHtml(time)}${badge}</span>` : "");
   const canProcess = item.status === "pending" || item.status === "failed";
   // First trailing button gets queue-retry-btn's margin-left:auto (pushes this
@@ -1442,7 +1451,8 @@ function processPendingRecording(idx) {
 
 // Id of the newest recording made in THIS app session — the only recording the
 // Запись-tab quick action (#processLatestBtn) ever targets. Set when its "recorded"
-// event lands; null after a restart and after its ✕ delete. The button used to target
+// event lands; null after a restart, when the next recording starts, and after its ✕
+// delete. The button used to target
 // the last-appended pending entry, so once the newest recording was processed a second
 // press silently processed the PREVIOUS unprocessed one (2026-12-08: a 6.7 h recording
 // from the day before). Older recordings are processed from the История rail only.
@@ -1495,8 +1505,7 @@ function refreshProcessLatestBtn() {
   btn.textContent = time ? `▶ Обработать запись ${time}` : "▶ Обработать";
   // Newest recording of the session left the queue without a ✕ → it was processed.
   const processed = newestRecordingId != null && !item;
-  $("processLatestHint").classList.toggle("hidden",
-    !processed || state.recording || awaitingRecorded);
+  $("processLatestHint").classList.toggle("hidden", !processed);
 }
 $("processLatestBtn").addEventListener("click", processLatestRecording);
 
@@ -1669,6 +1678,9 @@ async function toggleRecording() {
     setSysStatus("🔊 Системный звук: запуск…", "");
     const res = await window.api.startRecording({ micDevice });
     if (!res.ok) { alert(res.error); return; }
+    // The button's target is now the recording being made — if its mix fails, the
+    // button must stay empty rather than fall back to the previous recording.
+    newestRecordingId = null;
     state.recording = true;
     window.api.notifyRecordingState(true); // syncs the tray menu label + REC title
     setRecIndicator(true);
