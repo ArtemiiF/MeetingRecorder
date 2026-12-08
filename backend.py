@@ -50,11 +50,20 @@ from backend_core import (
     pick_author_label,
     _normalized_xcorr_peak,
     str2bool,
+    head_tail,
     combine,
     add_timestamps,
 )
 
 warnings.filterwarnings("ignore", category=UserWarning)
+
+# pyannote.audio 4 counts model and pipeline loads and exports them to
+# otel.pyannote.ai through the OpenTelemetry SDK. PYANNOTE_METRICS_ENABLED=false
+# stops pyannote's counters; OTEL_SDK_DISABLED=true turns the SDK's meter provider
+# into a no-op, so its own collection metrics are not exported either. Values the
+# user set stay.
+os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -373,7 +382,7 @@ class Pipeline:
             import torch
             log("🔇 Удаляю тишину (Silero VAD)...")
             model, utils = torch.hub.load(
-                repo_or_dir="snakers4/silero-vad", model="silero_vad", force_reload=False
+                repo_or_dir=_VAD_HUB_REPO, model="silero_vad", force_reload=False
             )
             (get_speech_timestamps, save_audio, read_audio, _, collect_chunks) = utils
             wav = read_audio(audio_file, sampling_rate=16000)
@@ -822,6 +831,29 @@ class Pipeline:
     # delegate keeps `pipe.add_timestamps(...)` call sites unchanged.
     add_timestamps = staticmethod(add_timestamps)
 
+    @staticmethod
+    def _release_models():
+        """Free Whisper and pyannote memory before the LLM stages. mlx_whisper keeps
+        its model in a class attribute for the life of the process; MLX and torch's
+        MPS allocator keep freed buffers cached. Measured on the old code: the backend
+        held ~12 GB through the LLM calls while LM Studio loaded its model. Libraries
+        that were never imported are left alone."""
+        import gc
+        try:
+            holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
+            if holder is not None:
+                holder.model = None
+                holder.model_path = None
+            gc.collect()
+            mx = sys.modules.get("mlx.core")
+            if mx is not None:
+                mx.clear_cache()
+            torch = sys.modules.get("torch")
+            if torch is not None and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        except Exception as e:
+            log(f"⚠️ Не освободил память моделей: {e}")
+
     # ── LLM summary with the user's custom prompt ─────────────────────────
     def summarize(self, transcript, user_prompt):
         import requests
@@ -943,7 +975,9 @@ class Pipeline:
             resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=120)
             if resp.status_code == 200:
                 msg = (resp.json().get("choices") or [{}])[0].get("message", {})
-                c = (msg.get("content") or "") or (msg.get("reasoning_content") or "")
+                # Content only: a truncated reasoning trace quotes the prompt's own
+                # example ("Алексей") and that name landed in a real note.
+                c = msg.get("content") or ""
                 m = re.search(r"\{[^{}]*\}", c, re.S)
                 if m:
                     data = json.loads(m.group(0))
@@ -986,11 +1020,10 @@ class Pipeline:
 
     def extract_actions(self, transcript):
         """Extract action items / decisions / follow-ups from the meeting transcript
-        via one structured JSON LLM call. Same JSON-snippet contract as
-        infer_speaker_names/cmd_classify (content, falling back to reasoning_content —
-        safe here because the result is schema-validated, not echoed verbatim like
-        summarize()'s note body). Malformed/empty output degrades to {} — no note
-        section, no crash."""
+        via one structured JSON LLM call. Parses content, falling back to
+        reasoning_content; only objects with the items/decisions shape survive. A long
+        transcript is cut to its head and tail: agreements tend to come at the end.
+        Malformed/empty output degrades to {} — no note section, no crash."""
         import requests
         try:
             payload = {
@@ -1005,7 +1038,7 @@ class Pipeline:
                         '"who":"кто (или пустая строка)","due":"срок (или пустая строка)"}],'
                         '"decisions":["принятое решение", ...]}. '
                         "Если пунктов нет — пустые списки.\n\n"
-                        f"ТРАНСКРИПТ:\n{transcript[:8000]}"},
+                        f"ТРАНСКРИПТ:\n{head_tail(transcript, 8000, 2000)}"},
                 ],
                 "temperature": 0.1, "max_tokens": 4000,
             }
@@ -1180,6 +1213,8 @@ class Pipeline:
                 log("⚠️ Сегментов нет — транскрипция пустая/неудачная")
                 stage_end("transcribe", "fail", "нет сегментов после фильтрации")
 
+        self._release_models()
+
         # ── 2b. correct (cache: correct-<lang><glossary-suffix>.json) ─────
         # Own cache file rather than folding into transcribe's — mirrors the
         # diarize stage right below (own stage, own cache, consumes the prior
@@ -1266,6 +1301,7 @@ class Pipeline:
         if not formatted and segments:
             formatted = self.add_timestamps(segments)
         transcript_for_llm = formatted or transcript
+        self._release_models()
 
         # ── 4. LLM summary ────────────────────────────────────────────────
         stage("llm", "Сводка через LLM")
@@ -1430,6 +1466,14 @@ class Pipeline:
 
 
 def cmd_process(args):
+    # With the models cached, huggingface_hub still asks huggingface.co for the
+    # latest revision on every run (mlx_whisper's snapshot_download, pyannote's
+    # from_pretrained). Offline mode reads the cache only. Set before the first
+    # huggingface_hub import; a value the user set stays. An incomplete snapshot
+    # keeps the run online, so the download can finish as before.
+    repos = [_WHISPER_REPO_ID] + (_PYANNOTE_REPO_IDS if args.diarize else [])
+    if all(_hf_snapshot_ready(r) for r in repos):
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
     prompt = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else ""
     if not prompt.strip():
         prompt = "Сделай краткую структурированную сводку этой встречи в Markdown."
@@ -2587,6 +2631,9 @@ _WHISPER_REPO_ID = "mlx-community/whisper-large-v3-turbo"
 _WHISPER_MODEL_DIR = Path.home() / ".cache/huggingface/hub/models--mlx-community--whisper-large-v3-turbo"
 _VAD_JIT_PATH = Path.home() / ".cache/torch/hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad.jit"
 _VAD_REPO_DIR = Path.home() / ".cache/torch/hub/snakers4_silero-vad_master"
+# Explicit branch: without it torch.hub asks github.com whether "main" exists on
+# every load, cache or not. "master" is the branch the cache dir above is named for.
+_VAD_HUB_REPO = "snakers4/silero-vad:master"
 # All three must be present for diarization to actually work — pyannote's own
 # config.yaml (read directly on this machine) declares the segmentation +
 # wespeaker sub-models the top pipeline repo pulls in.
@@ -2599,6 +2646,28 @@ _PYANNOTE_REPO_IDS = [
 
 def _hf_cache_dir(repo_id):
     return Path.home() / ".cache/huggingface/hub" / ("models--" + repo_id.replace("/", "--"))
+
+
+# Files a processing run reads from each repo's snapshot (mlx_whisper's load_model;
+# pyannote's pipeline config and the two sub-models).
+_HF_RUN_FILES = {
+    _WHISPER_REPO_ID: ("config.json", "weights.safetensors"),
+    "pyannote/speaker-diarization-3.1": ("config.yaml",),
+    "pyannote/segmentation-3.0": ("pytorch_model.bin",),
+    "pyannote/wespeaker-voxceleb-resnet34-LM": ("pytorch_model.bin",),
+}
+
+
+def _hf_snapshot_ready(repo_id):
+    """True when the cached snapshot that refs/main points at holds every file a
+    run reads. A repo dir alone can be left over from an interrupted download."""
+    d = _hf_cache_dir(repo_id)
+    try:
+        rev = (d / "refs" / "main").read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    snap = d / "snapshots" / rev
+    return bool(rev) and all((snap / f).is_file() for f in _HF_RUN_FILES[repo_id])
 
 
 # needs_token is a structural property of the model (pyannote's repos require
@@ -2760,7 +2829,7 @@ def _download_model(model_id):
         if _VAD_REPO_DIR.exists() and not _VAD_JIT_PATH.exists():
             import shutil
             shutil.rmtree(_VAD_REPO_DIR, ignore_errors=True)
-        torch.hub.load(repo_or_dir="snakers4/silero-vad", model="silero_vad", force_reload=False)
+        torch.hub.load(repo_or_dir=_VAD_HUB_REPO, model="silero_vad", force_reload=False)
     elif model_id == "diarization":
         from huggingface_hub import snapshot_download
         hf_token = os.environ.get("HF_TOKEN")
