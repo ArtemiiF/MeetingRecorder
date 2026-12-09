@@ -269,8 +269,8 @@ def cmd_record(out_path, device_index):
         for line in sys.stdin:
             if line.strip().lower() == "stop":
                 break
-        # "stop", or EOF: main.js is gone (crash, force quit) — nobody will ever send
-        # "stop", and the parts would grow on disk without end.
+        # "stop", or EOF: main.js is gone (crash, force quit) — stop cleanly here
+        # instead of dying on the next write to the closed stdout pipe.
         stop_flag["stop"] = True
 
     watcher = threading.Thread(target=stdin_watcher, daemon=True)

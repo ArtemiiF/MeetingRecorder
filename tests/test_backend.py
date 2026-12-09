@@ -1804,7 +1804,7 @@ def test_a_mic_part_is_a_valid_wav_before_it_is_closed(tmp_path):
 
 def test_record_stops_when_main_js_is_gone(monkeypatch, tmp_path):
     # stdin hits EOF when main.js crashes or is force-quit. Nobody can send "stop" any
-    # more; the recorder used to run on forever.
+    # more: the recorder stops cleanly instead of dying on its next stdout write.
     event = threading.Event()
 
     def on_read(k):
