@@ -1844,6 +1844,163 @@ def test_cmd_mix_ignores_empty_files(tmp_path):
     assert any(e["event"] == "mixed" and e["tracks"] == 1 for e in events)
 
 
+# ── mic track in parts (a WAV file holds at most 4 GiB of data) ──────────────
+# 2026-11-17 (18.7 h) and 2026-12-07 (6.7 h): mic.wav was 8 bytes, "RIFFRIFF". The mic
+# was buffered in RAM and written at stop; past 4 GiB Python's wave module fails on
+# the header's 32-bit size and leaves exactly those bytes.
+class _FakeMicStream:
+    """Stereo int16 chunks; both channels of chunk k hold the value k."""
+    def __init__(self, on_read):
+        self.reads = 0
+        self._on_read = on_read
+
+    def read(self, n, exception_on_overflow=False):
+        import numpy as np
+        self.reads += 1
+        data = np.full(n * 2, self.reads, dtype="<i2").tobytes()
+        self._on_read(self.reads)
+        return data
+
+    def stop_stream(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class _StdinStopWhen:
+    """sys.stdin stand-in for cmd_record's watcher thread: "stop" once `event` is set,
+    or plain EOF with eof=True (main.js gone)."""
+    def __init__(self, event, eof=False):
+        self.event = event
+        self.eof = eof
+
+    def __iter__(self):
+        self.event.wait(10)
+        if not self.eof:
+            yield "stop\n"
+
+
+def _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=False):
+    stream = _FakeMicStream(on_read)
+    pa = FakePyAudio([{"name": "Headset", "maxInputChannels": 2, "defaultSampleRate": 48000.0}])
+    pa.open = lambda **kw: stream
+    fake = types.ModuleType("pyaudio")
+    fake.PyAudio = lambda: pa
+    fake.paInt16 = 8
+    monkeypatch.setitem(sys.modules, "pyaudio", fake)
+    monkeypatch.setattr(sys, "stdin", _StdinStopWhen(event, eof))
+    mic = tmp_path / "mic.wav"
+    events = capture(backend.cmd_record, str(mic), None)
+    return mic, events
+
+
+def _read_wav_samples(path):
+    import wave as wavemod
+    import numpy as np
+    with wavemod.open(str(path), "rb") as w:
+        return w.getnchannels(), w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+
+
+def test_record_writes_the_mic_as_mono_wav_parts_under_the_size_limit(monkeypatch, tmp_path):
+    import time
+    import numpy as np
+    chunk_bytes = backend.CHUNK * 2  # one mono int16 chunk
+    monkeypatch.setattr(backend, "MIC_PART_BYTES", 10 * chunk_bytes, raising=False)
+    event = threading.Event()
+
+    def on_read(k):
+        if k == 25:
+            event.set()  # the stop lands within a read or two — the count below allows for it
+            time.sleep(0.05)
+
+    mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event)
+    parts = backend.wav_parts(mic)
+    samples = []
+    for p in parts:
+        channels, rate, s = _read_wav_samples(p)
+        assert (channels, rate) == (1, 48000)
+        assert s.nbytes <= 10 * chunk_bytes
+        samples.append(s)
+    chunks = sum(s.size for s in samples) // backend.CHUNK
+    assert chunks >= 25
+    assert len(parts) == -(-chunks // 10), "10 chunks per part"
+    assert len(parts) >= 3
+    expected = np.repeat(np.arange(1, chunks + 1, dtype="<i2"), backend.CHUNK)
+    assert np.array_equal(np.concatenate(samples), expected), "every chunk, in order, downmixed to mono"
+    assert any(e["event"] == "recorded" and e["file"] == str(mic) for e in events)
+
+
+def test_mic_part_size_stays_inside_the_wav_header_limit():
+    # The header stores data size + 36 in an unsigned 32-bit field.
+    assert backend.MIC_PART_BYTES + 36 <= 0xFFFFFFFF
+
+
+def test_a_mic_part_is_a_valid_wav_before_it_is_closed(tmp_path):
+    # A killed recorder never reaches close(): the header must already match the data.
+    w = backend.PartedWavWriter(str(tmp_path / "mic.wav"), 48000, 10 ** 9)
+    w.write(b"\x01\x00" * 4800)
+    w.write(b"\x02\x00" * 4800)
+    channels, rate, s = _read_wav_samples(tmp_path / "mic.wav")
+    assert (channels, rate, s.size) == (1, 48000, 9600)
+    w.close()
+
+
+def test_record_stops_when_main_js_is_gone(monkeypatch, tmp_path):
+    # stdin hits EOF when main.js crashes or is force-quit. Nobody can send "stop" any
+    # more: the recorder stops cleanly instead of dying on its next stdout write.
+    event = threading.Event()
+
+    def on_read(k):
+        if k == 3:
+            event.set()
+        if k == 400:
+            raise RuntimeError("still recording long after stdin closed")
+
+    mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=True)
+    channels, rate, s = _read_wav_samples(mic)
+    assert s.size >= 3 * backend.CHUNK
+    assert any(e["event"] == "recorded" for e in events)
+
+
+def test_cmd_mix_concatenates_the_mic_parts(tmp_path):
+    import wave as wavemod
+    mic, sysf, out = tmp_path / "mic.wav", tmp_path / "system.wav", tmp_path / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(tmp_path / "mic-2.wav", seconds=0.3)
+    make_wav(sysf, seconds=0.2)
+    events = capture(backend.cmd_mix, str(mic), str(sysf), str(out))
+    assert any(e["event"] == "mixed" and e["tracks"] == 2 for e in events)
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05, "both mic parts are in the mix"
+    assert not list(tmp_path.glob("*.txt")), "the ffmpeg part list is removed"
+
+
+def test_cmd_mix_concatenates_mic_parts_in_a_folder_with_a_space_and_an_apostrophe(tmp_path):
+    # The real folder is ~/Library/Application Support/meeting-recorder/recordings/….
+    import wave as wavemod
+    d = tmp_path / "Application Support" / "it's"
+    d.mkdir(parents=True)
+    mic, out = d / "mic.wav", d / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(d / "mic-2.wav", seconds=0.3)
+    events = capture(backend.cmd_mix, str(mic), None, str(out))
+    assert any(e["event"] == "mixed" for e in events), events
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05
+
+
+def test_cmd_mix_single_track_concatenates_the_mic_parts(tmp_path):
+    import wave as wavemod
+    mic, out = tmp_path / "mic.wav", tmp_path / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(tmp_path / "mic-2.wav", seconds=0.3)
+    events = capture(backend.cmd_mix, str(mic), None, str(out))
+    assert any(e["event"] == "mixed" and e["tracks"] == 1 for e in events)
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05
+
+
 # ── _read_mono_decimated (WAV bit-depth handling) ───────────────────────────
 def test_read_mono_decimated_8bit_wav_is_unsigned_and_centered(tmp_path):
     # PCM-8 is unsigned per the WAV spec (0..255, silence == 128), unlike
@@ -2069,6 +2226,36 @@ def test_detect_author_speaker_single_speaker_active_mic_returns_author(monkeypa
     label_map = {"SPEAKER_00": "Спикер 1"}
     winner = pipe.detect_author_speaker(str(mic_path), str(sys_path), None, timeline, label_map)
     assert winner == "Спикер 1"
+
+
+def test_detect_author_speaker_reads_the_mic_parts_after_the_first(monkeypatch, tmp_path, pipe):
+    monkeypatch.setattr(backend, "estimate_start_offset_ms", lambda m, s: (0, 0, 1.0))
+    import numpy as np
+    rate = 16000
+    quiet = np.zeros(4 * rate, dtype="<i2")
+    loud = (np.ones(4 * rate) * 5000).astype("<i2")
+    mic_path, sys_path = tmp_path / "mic.wav", tmp_path / "system.wav"
+    make_wav_from_samples(mic_path, quiet, rate, 1)
+    make_wav_from_samples(tmp_path / "mic-2.wav", loud, rate, 1)  # the author speaks after part 1
+    make_wav_from_samples(sys_path, np.concatenate([loud, loud]), rate, 1)
+    timeline = [(0.0, 4.0, "SPEAKER_00"), (4.0, 8.0, "SPEAKER_01")]
+    label_map = {"SPEAKER_00": "Спикер 1", "SPEAKER_01": "Спикер 2"}
+    winner = pipe.detect_author_speaker(str(mic_path), str(sys_path), None, timeline, label_map)
+    assert winner == "Спикер 2"
+
+
+def test_read_track_mono_reads_every_part_block_by_block(tmp_path):
+    import numpy as np
+    rate = 48000
+    make_wav_from_samples(tmp_path / "mic.wav", np.full(rate, 1000, dtype="<i2"), rate, 1)
+    stereo = np.full(2 * rate, 3000, dtype="<i2")  # 1 s of 2-channel audio
+    make_wav_from_samples(tmp_path / "mic-2.wav", stereo, rate, 2)
+    x = backend._read_track_mono(str(tmp_path / "mic.wav"), 16000, block_seconds=0.25)
+    assert abs(len(x) - 32000) <= 4
+    # Levels, not exact samples: each block is resampled on its own, which dents a few
+    # samples at every block edge — nothing for the per-segment RMS auto-«Я» computes.
+    assert abs(np.mean(x[1000:15000]) - 1000) < 10
+    assert abs(np.mean(x[17000:31000]) - 3000) < 30
 
 
 def test_detect_author_speaker_vad_collapse_picks_mic_dominant_speaker(monkeypatch, tmp_path, pipe):
