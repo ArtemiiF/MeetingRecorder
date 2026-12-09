@@ -275,9 +275,10 @@ test("pending recordings: «Обработать все» advances to a differen
   const r1Row = [...rows].find((r) => r.textContent.includes("Запись 1"));
   assert.ok(r1Row.className.includes("queue-failed"), "r1 falls back to failed, available for a manual ▶ retry");
 
-  // Finish r2 for real — the "done" chain must find no more eligible work (r1 is still
-  // skipped this run) and end the batch cleanly, not loop back onto r1.
+  // Finish r2 for real — the chain on its process exit must find no more eligible work
+  // (r1 is still skipped this run) and end the batch cleanly, not loop back onto r1.
   handlers.process({ event: "done", note: "/n2.md", audio: "/rec/r2/mixed.wav", transcript: "t2", summary: "s2" });
+  processExit(handlers);
   await tick(window);
   assert.deepEqual(calls, ["/rec/r1/mixed.wav", "/rec/r2/mixed.wav"], "no further processAudio calls — the batch ended, it did not loop back onto r1");
 });
@@ -393,6 +394,7 @@ test("reprocessHistory hides #processLatestBtn (not just #pane-record) and it st
   // refreshProcessLatestBtn() (called on the run's terminal event) only ever toggles
   // .disabled, never .hidden — the run finishing must not un-hide it.
   handlers.process({ event: "done", note: "/o/a.md", audio: "/o/a.wav", transcript: "t", summary: "s" });
+  processExit(handlers);
   await tick(window);
   assert.equal($("processLatestBtn").classList.contains("hidden"), true, "still hidden after the reprocess run ends");
   // "back to Запись" in the reported bug means the top-level Запись VIEW nav button, not
@@ -400,6 +402,30 @@ test("reprocessHistory hides #processLatestBtn (not just #pane-record) and it st
   window.document.querySelector('.topbtn[data-view="record"]').click(); await tick(window);
   assert.equal($("processLatestBtn").classList.contains("hidden"), true,
     "still hidden after navigating back to the Запись view — only an explicit record-tab click restores record mode");
+});
+
+// The run of a История reprocess lasts until its process exits, and the rail stays
+// clickable meanwhile. Opening another note replaces #noteView (and #histLogs with it);
+// a crash on the way out then logs into a panel that is gone — that must not leave
+// the app stuck in "processing".
+test("История reprocess: a crash after done, with another note opened meanwhile, still ends the run", async () => {
+  const { window, $, handlers } = await boot({
+    listHistory: async () => [
+      { name: "2026-01-01", base_stamp: "2026-01-01-100000", title: "Синк", note: "/o/a.md", audio: "/o/a.wav" },
+      { name: "2026-01-02", base_stamp: "2026-01-02-100000", title: "Планёрка", note: "/o/b.md", audio: "/o/b.wav" },
+    ],
+  });
+  window.document.querySelector('.topbtn[data-view="history"]').click(); await tick(window);
+  $("historyList").querySelectorAll(".rail-item:not(.pending)")[0].click(); await tick(window);
+  $("noteView").querySelector("#nvReprocess").click(); await tick(window);
+  $("noteView").querySelector("#reprocessConfirm").click(); await tick(window);
+  handlers.process({ event: "done", note: "/o/a-r1.md", audio: "/o/a.wav", transcript: "t", summary: "s" });
+  await tick(window);
+  $("historyList").querySelectorAll(".rail-item:not(.pending)")[1].click(); await tick(window);
+  assert.equal($("histLogs"), null, "sanity: the reprocess log panel is gone");
+  handlers.process({ event: "process-closed", code: 139, stderr: "Segmentation fault", canceled: false });
+  await tick(window);
+  assert.equal(window.document.body.classList.contains("processing"), false, "the run is over");
 });
 
 // ── jump-to-recording button in note headers (Task 3) ────────────────────────
@@ -554,6 +580,7 @@ test("#processLatestBtn: after the newest recording is processed it never falls 
   assert.equal($("processLatestHint").classList.contains("hidden"), true, "no hint while the newest recording waits");
   $("processLatestBtn").click(); await tick(window);
   handlers.process({ event: "done", note: "/n2.md", audio: "/vault/m2.wav", transcript: "t", summary: "" });
+  processExit(handlers);
   await tick(window);
   assert.equal($("processLatestBtn").disabled, true, "must not re-target the older r1");
   assert.equal($("processLatestHint").classList.contains("hidden"), false, "hint points to «Переобработать»");
@@ -4726,7 +4753,9 @@ test("recording is allowed while a batch import is running (0a79d98 gate reverte
   assert.equal(startCalls, 2, "the tray toggle must also be able to start a recording mid-batch");
 
   handlers.process({ event: "done", note: "/n1.md", audio: "/tmp/a.wav", transcript: "t1", summary: "s1" });
+  processExit(handlers);
   await tick(window); // item 2 auto-started, batch still running
+  assert.ok($("importQueue").querySelectorAll(".queue-item")[1].classList.contains("queue-running"));
   assert.equal($("recBtn").disabled, false, "recBtn stays enabled through the rest of the batch too");
 });
 
@@ -5238,6 +5267,15 @@ test("main.js: process-audio drops the processed recording from the pending mani
   const onClose = handler.slice(handler.indexOf("(code, stderr) =>"));
   assert.match(onClose, /procProc = null;[\s\S]*if \(doneNote\) dropProcessedPending\(audioFile, doneAudio\);/,
     "drop runs in onClose, after procProc is cleared — not on the done event");
+});
+
+// Stop stays visible from done until the process exits. A Stop in that window, or a
+// crash on the way out, must not keep an already saved note out of the PARA index.
+test("main.js: a note saved before Stop or a teardown crash is still auto-indexed", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const handler = mainSrc.match(/ipcMain\.handle\("process-audio"[\s\S]*?\n\}\);/)[0];
+  const onClose = handler.slice(handler.indexOf("(code, stderr) =>"));
+  assert.match(onClose, /\n\s*if \(doneNote\) triggerAutoIndex\(doneNote\);/);
 });
 
 test("pending recordings: a failed run leaves the row with status failed and keeps it (retry via ▶ stays available)", async () => {

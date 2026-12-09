@@ -1876,6 +1876,9 @@ function pushLog(stageKey, msg) {
   if (selectedStage === stageKey) {
     const { logsId } = progressTargetIds();
     const el = $(logsId);
+    // #histLogs is gone once another note is opened while a История run is still
+    // finishing — the line stays in logsByStage, the run must still end cleanly.
+    if (!el) return;
     el.textContent += msg + "\n";
     el.scrollTop = el.scrollHeight;
   }
