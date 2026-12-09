@@ -31,7 +31,7 @@ import signal
 import threading
 import argparse
 import warnings
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Pure-logic core (no fs/network/subprocess/sqlite/emit-log) — sibling module,
@@ -332,6 +332,16 @@ _CORRECT_CHUNK_CHARS = 2000
 # ──────────────────────────────────────────────────────────────────────────
 # Processing pipeline (refactored from meeting_simple_v9.py)
 # ──────────────────────────────────────────────────────────────────────────
+def _parse_note_stamp(stamp):
+    """datetime for a note stamp "YYYY-MM-DD-HHMMSS", or None for anything else."""
+    if not isinstance(stamp, str) or len(stamp) != 17:
+        return None
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%d-%H%M%S")
+    except ValueError:
+        return None
+
+
 class Pipeline:
     def __init__(self, out_dir, engine="mlx", diarize=True, cache_dir=None,
                  language="ru", do_summary=True, template="", db_path=None, glossary="",
@@ -352,6 +362,10 @@ class Pipeline:
         # behaviour, byte-identical (see _build_initial_prompt).
         self.GLOSSARY_USAGE = glossary_usage or {}
         self.AUTHOR_NAME = author_name    # display name seeded for the auto-detected mic-dominant speaker
+        # Set by process(): the note's stamp as a datetime, and the meeting day when the
+        # caller knows when the meeting was recorded (None for an imported file).
+        self._note_dt = None
+        self._meeting_day = None
         # Overrides the loaded LM Studio model for MECHANICAL calls only (glossary
         # correction, title, glossary suggestions) — see correct_glossary_llm/
         # generate_title/suggest_glossary_terms. Empty = omit "model" from the
@@ -928,7 +942,7 @@ class Pipeline:
                 sys_msg += " Answer in English."
             user_msg = (
                 f"{user_prompt.strip()}\n\n"
-                f"Сегодняшняя дата: {datetime.now().strftime('%Y-%m-%d')}\n\n"
+                f"{self.meeting_date_line()}\n\n"
                 f"ТРАНСКРИПТ ВСТРЕЧИ:\n{transcript}"
             )
             payload = {
@@ -1145,13 +1159,43 @@ class Pipeline:
     def set_title(self, note, title):
         return self.set_frontmatter(note, {"title": title})
 
+    def _free_stamp(self, stamp):
+        """`stamp`, or the next second free in the vault. Two recordings started within
+        one second share a start stamp: the second would overwrite the first one's note,
+        skip its own audio copy, and main.js would then delete its recording folder."""
+        while any(self.OBSIDIAN_PATH.glob(f"meeting-{stamp}*")):
+            stamp = (_parse_note_stamp(stamp) + timedelta(seconds=1)).strftime("%Y-%m-%d-%H%M%S")
+        return stamp
+
+    def _adopt_older_audio(self, old_stamp_file, stamp, suffix):
+        """An attempt made before v1.4.22 copied the recording into the vault under its
+        processing time. If no note uses that copy, rename it instead of copying the
+        recording a second time."""
+        if not (old_stamp_file and old_stamp_file.exists()):
+            return
+        old = old_stamp_file.read_text(encoding="utf-8").strip()
+        if not _parse_note_stamp(old) or old == stamp:
+            return
+        src = self.OBSIDIAN_PATH / f"meeting-{old}{suffix}"
+        dst = self.OBSIDIAN_PATH / f"meeting-{stamp}{suffix}"
+        if src.exists() and not dst.exists() and not any(self.OBSIDIAN_PATH.glob(f"meeting-{old}*.md")):
+            os.replace(src, dst)
+            log(f"Аудио прошлой попытки переименовано: {src.name} → {dst.name}")
+
+    def meeting_date_line(self):
+        """Date line of the summary prompt; the model takes the note's date from it. A
+        recording knows its meeting day; an imported file only knows today."""
+        if self._meeting_day:
+            return f"Дата встречи: {self._meeting_day}"
+        return f"Сегодняшняя дата: {datetime.now().strftime('%Y-%m-%d')}"
+
     def headline_note(self):
-        d = datetime.now()
+        d = self._note_dt or datetime.now()
         return (f"---\ntype: meeting\ndate: {d.strftime('%Y-%m-%d')}\ntags: #meeting\n---\n\n"
                 f"# Встреча {d.strftime('%d.%m.%Y')}\n")
 
     def basic_note(self, transcript):
-        d = datetime.now()
+        d = self._note_dt or datetime.now()
         return (f"---\ntype: meeting\ndate: {d.strftime('%Y-%m-%d')}\ntags: #meeting\n---\n\n"
                 f"# Встреча {d.strftime('%d.%m.%Y')}\n\n"
                 f"## 📝 Сводка\n\n*LLM-обработка недоступна (LM Studio не отвечает).*\n")
@@ -1194,21 +1238,34 @@ class Pipeline:
 
     # ── main entry ──────────────────────────────────────────────────────────
     def process(self, audio_file, user_prompt, keep_audio_in_obsidian=True,
-                mic_file=None, system_file=None, origin=None, version=None):
+                mic_file=None, system_file=None, origin=None, version=None, recorded_at=None):
         self.OBSIDIAN_PATH.mkdir(parents=True, exist_ok=True)
+        # A recording is named and dated by when it was recorded (main.js passes the
+        # local start time as the same YYYY-MM-DD-HHMMSS stamp); an imported file only
+        # knows when it is processed.
+        recorded_at = recorded_at if _parse_note_stamp(recorded_at) else None
         timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")  # seconds → no same-minute collision
+        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
+        src_suffix = Path(audio_file).suffix.lower() or ".wav"
 
         # Reuse a stable stamp across re-runs of the SAME source (cached) so Retry/Fresh
         # overwrite one note + one audio file instead of piling up duplicates per run.
-        stamp_file = self._cache("stamp.txt")
-        if stamp_file:
-            if stamp_file.exists():
-                timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
-            else:
+        # A recording caches its stamp under its own name: a stamp.txt left by an attempt
+        # before v1.4.22 holds that attempt's processing time and must not win.
+        stamp_file = self._cache("stamp-recorded.txt" if recorded_at else "stamp.txt")
+        if stamp_file and stamp_file.exists():
+            timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
+        else:
+            if recorded_at:
+                timestamp = self._free_stamp(recorded_at)
+                self._adopt_older_audio(self._cache("stamp.txt"), timestamp, src_suffix)
+            if stamp_file:
                 stamp_file.write_text(timestamp, encoding="utf-8")
+        # One value for the file name, the frontmatter date, the heading, the index and
+        # the summary prompt (with a summary the model writes date and heading from it).
+        self._note_dt = _parse_note_stamp(timestamp) or datetime.now()
+        self._meeting_day = self._note_dt.strftime("%Y-%m-%d") if recorded_at else None
 
-        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
-        src_suffix = Path(audio_file).suffix.lower() or ".wav"
         audio_basename = f"meeting-{timestamp}{src_suffix}"
         vault_audio = self.OBSIDIAN_PATH / audio_basename
 
@@ -1492,7 +1549,7 @@ class Pipeline:
                 _db_upsert(conn, {
                     "note": str(note_path), "stamp": f"{timestamp}{stamp_suffix}",
                     "title": title, "template": self.TEMPLATE, "language": self.LANGUAGE,
-                    "date": datetime.now().strftime("%Y-%m-%d"),
+                    "date": self._note_dt.strftime("%Y-%m-%d"),
                     "audio": str(vault_audio if keep_audio_in_obsidian else audio_file),
                     "mtime": note_path.stat().st_mtime, "source": source,
                     "version": version if isinstance(version, int) and version > 0 else 1})
@@ -1548,7 +1605,7 @@ def cmd_process(args):
     try:
         pipe.process(args.infile, prompt, keep_audio_in_obsidian=args.keep_audio,
                      mic_file=args.mic, system_file=args.system, origin=args.origin,
-                     version=args.version)
+                     version=args.version, recorded_at=args.recorded_at)
     except Exception as e:
         import traceback
         emit("error", msg=f"{e}")
@@ -3047,6 +3104,8 @@ def main():
     # deliberate История reprocess; a plain record/import run never sends this, so the
     # default (None) preserves today's behaviour exactly (see Pipeline.process).
     p_proc.add_argument("--version", type=int, default=None)
+    # Local start time of a recording (YYYY-MM-DD-HHMMSS) — names and dates its note.
+    p_proc.add_argument("--recorded-at", dest="recorded_at", default=None)
     # Fast model for mechanical LLM calls only (correct/title/suggest) — see Pipeline.FAST_MODEL.
     p_proc.add_argument("--fast-model", dest="fast_model", default="")
     # Main model for substantive LLM calls (summary/speaker-inference/actions) — see

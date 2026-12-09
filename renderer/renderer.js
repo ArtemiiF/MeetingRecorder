@@ -1974,8 +1974,10 @@ async function startProcessing(fresh, item, override) {
     ...(override && override.version ? { version: override.version } : {}),
     // auto-«Я»: only meaningful for a record-sourced mic/system pair — import mode
     // never passes an item, so these stay undefined and the backend sees identical
-    // argv to today.
-    ...(item ? { micFile: item.mic, systemFile: item.system, authorName: state.authorName }
+    // argv to today. recordedAt: the recording's local start time names and dates
+    // its note (an id is a UTC stamp; an imported file has no recording time).
+    ...(item ? { micFile: item.mic, systemFile: item.system, authorName: state.authorName,
+                 recordedAt: localStamp(item.stamp || item.id) }
              // note-origin typing for a plain import: a picked batch (N>1 files queued)
              // vs a single picked file — the backend only reads this when there's no
              // mic/system track (a pending recording always wins as "recording").
