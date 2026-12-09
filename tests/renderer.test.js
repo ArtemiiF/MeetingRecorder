@@ -6951,9 +6951,9 @@ test("style.css: pending rail row title ellipsizes instead of inheriting queue-n
   assert.match(rule[0], /word-break: normal/);
   assert.match(rule[0], /min-width: 0/);
 });
-// The rail is 262 px wide; one line needs ~300 px for icon, name, time, «ждёт обработки»,
-// «▶ Обработать» and ✕. On one line the name got 0 px and the button spilled out of the
-// card. Checked on renders at 760/1000/1300 px windows; jsdom has no layout.
+// The rail is 262 px wide (overlay scrollbar); one line needs ~300 px for icon, name, time,
+// «ждёт обработки», «▶ Обработать» and ✕. On one line the name got 0 px and the button
+// spilled out of the card. Checked on renders, also with a classic scrollbar; jsdom has no layout.
 test("style.css: the pending rail row takes two lines, so its name and both buttons fit the rail", () => {
   const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
   const row = css.match(/\.rail-item\.pending \{[^}]*\}/);
@@ -6970,8 +6970,27 @@ test("pending rail row: icon, name, time and ✕ on the first line; status and �
   const first = [...row.children].filter((c) => !c.classList.contains("rail-pending-line2")).map((c) => c.className);
   assert.deepEqual(first, ["queue-icon", "queue-name", "rail-pending-meta", "btn small ghost pending-del-btn"]);
   const line2 = row.querySelector(":scope > .rail-pending-line2");
+  assert.equal(row.lastElementChild, line2, "the second line comes last — anything after it would wrap to a third");
   assert.ok(line2.querySelector(".rail-rec-badge.wait"));
   assert.ok(line2.querySelector(".pending-play-btn"));
+});
+test("pending rail row: a running row has one line; a failed row has ▶ alone on its second line", async () => {
+  const { window, $, handlers } = await boot({ listHistory: async () => [] });
+  handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "А", file: "/tmp/a.wav", mic: null, system: null, tracks: 1 });
+  handlers.record({ event: "recorded", id: "2026-12-08T10-58-25-6jzs", name: "Б", file: "/tmp/b.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  const rowOf = (name) => [...$("historyList").querySelectorAll(".rail-item.pending")].find((r) => r.textContent.includes(name));
+  rowOf("А").querySelector(".pending-play-btn").click(); await tick(window);
+  handlers.process({ event: "error", msg: "boom" });
+  handlers.process({ event: "process-closed", code: 1, stderr: "", canceled: false });
+  await tick(window);
+  rowOf("Б").querySelector(".pending-play-btn").click(); await tick(window);
+  const failed = rowOf("А"), running = rowOf("Б");
+  assert.ok(failed.className.includes("queue-failed") && running.className.includes("queue-running"));
+  assert.equal(running.querySelector(".rail-pending-line2"), null);
+  const line2 = failed.querySelector(":scope > .rail-pending-line2");
+  assert.ok(line2.querySelector(".pending-play-btn"));
+  assert.equal(line2.querySelector(".rail-rec-badge"), null);
 });
 test("style.css: rail badges don't wrap into two lines; note-view header actions wrap instead of overflowing", () => {
   const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
