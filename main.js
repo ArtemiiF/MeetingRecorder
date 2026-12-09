@@ -1148,10 +1148,11 @@ ipcMain.handle("process-audio", async (_e, opts) => {
       if (glossaryUsageFile) { try { fs.unlinkSync(glossaryUsageFile); } catch {} } /* best-effort, same as promptFile above */
       procProc = null;
       procCanceled = false;
-      // The note is saved once "done" arrived, whatever the exit code of the teardown.
+      // The note is saved once "done" arrived, whatever happens on the way out: a Stop
+      // pressed after done (the renderer keeps Stop until this exit) or a teardown crash.
       if (doneNote) dropProcessedPending(audioFile, doneAudio);
       // Fire-and-forget: resolves to the renderer above regardless; indexing runs after.
-      if (!canceled && code === 0 && doneNote) triggerAutoIndex(doneNote);
+      if (doneNote) triggerAutoIndex(doneNote);
     },
     extraEnv
   );
