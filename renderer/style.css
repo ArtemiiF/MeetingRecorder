@@ -325,7 +325,13 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
    chronological position (queue-item look, also flagged .rail-item so they sit in the
    same DOM flow as note rows); they're never clickable as a row (no selectNote/
    readNote) — only their own ▶/✕ buttons act. */
-.rail-item.pending { cursor: default; flex-direction: row; align-items: center; margin-bottom: 6px; }
+/* Two lines (buildPendingRow): icon · name · time · ✕, then status · ▶. The rail is 262 px
+   and one line needs ~300 px — the name got 0 px and «▶ Обработать» spilled out of the card. */
+.rail-item.pending { cursor: default; flex-direction: row; flex-wrap: wrap; align-items: center;
+  column-gap: 8px; row-gap: 4px; margin-bottom: 6px; }
+.rail-pending-line2 { flex-basis: 100%; display: flex; align-items: center; gap: 8px;
+  padding-left: 24px; }
+.rail-pending-line2 .pending-play-btn { margin-left: auto; white-space: nowrap; }
 /* Rail is a rigid 280px column and the pending row's ▶-button became labeled in the T1
    redesign («▶ Обработать») — without an ellipsis the shared .queue-name's
    word-break:break-all (sized for the wide import queue on Запись) collapses the title
@@ -333,7 +339,7 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .rail-item.pending .queue-name { flex: 1; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
 .rail-pending-meta { display: inline-flex; align-items: center; gap: 6px; color: var(--muted);
-  font-size: 11px; margin-left: 6px; flex: none; }
+  font-size: 11px; flex: none; }
 
 /* История: collapsible per-recording group — Вариант B (design ref: history-compact-
    b.html, «карточка, но тише»): 2 visual floors instead of the old 4 — a one-row header

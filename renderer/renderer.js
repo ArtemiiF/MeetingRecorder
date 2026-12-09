@@ -1403,30 +1403,35 @@ function buildPendingRow(item, idx) {
   // already have their own status icon (QUEUE_STATUS_ICON) and aren't given invented
   // badge text here.
   const badge = item.status === "pending" ? recordingBadge("pending") : "";
+  // Two lines — the rail is 262 px and one line needs ~300 px (the name got 0 px and
+  // «▶ Обработать» spilled out of the card): icon · name · time · ✕, then status · ▶.
   row.innerHTML =
     `<span class="queue-icon">${icon}</span><span class="queue-name">${escapeHtml(pendingDisplayName(item))}</span>` +
-    (time || badge ? `<span class="rail-pending-meta">${escapeHtml(time)}${badge}</span>` : "");
+    (time ? `<span class="rail-pending-meta">${escapeHtml(time)}</span>` : "");
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn small ghost pending-del-btn";
+  delBtn.textContent = "✕";
+  delBtn.title = "Удалить";
+  delBtn.addEventListener("click", () => deletePendingRecording(idx));
+  row.appendChild(delBtn);
   const canProcess = item.status === "pending" || item.status === "failed";
-  // First trailing button gets queue-retry-btn's margin-left:auto (pushes this
-  // row's action button(s) to the right, same as renderImportQueue's ↻).
+  if (!badge && !canProcess) return row;
+  const line2 = document.createElement("div");
+  line2.className = "rail-pending-line2";
+  line2.innerHTML = badge;
   if (canProcess) {
     // Closure over idx only (never the item's name/paths) — same rationale as
     // renderImportQueue's retry button: no user/LLM string in an HTML attribute.
     // T1 redesign: labeled to match the explicit-actions style used elsewhere in the
     // rail now (rail-action-btn sizing only — behaviour/handler untouched).
     const playBtn = document.createElement("button");
-    playBtn.className = "btn small rail-action-btn pending-play-btn queue-retry-btn";
+    playBtn.className = "btn small rail-action-btn pending-play-btn";
     playBtn.textContent = "▶ Обработать";
     playBtn.title = "Обработать";
     playBtn.addEventListener("click", () => processPendingRecording(idx));
-    row.appendChild(playBtn);
+    line2.appendChild(playBtn);
   }
-  const delBtn = document.createElement("button");
-  delBtn.className = "btn small ghost pending-del-btn" + (canProcess ? "" : " queue-retry-btn");
-  delBtn.textContent = "✕";
-  delBtn.title = "Удалить";
-  delBtn.addEventListener("click", () => deletePendingRecording(idx));
-  row.appendChild(delBtn);
+  row.appendChild(line2);
   return row;
 }
 

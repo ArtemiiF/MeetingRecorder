@@ -6951,6 +6951,28 @@ test("style.css: pending rail row title ellipsizes instead of inheriting queue-n
   assert.match(rule[0], /word-break: normal/);
   assert.match(rule[0], /min-width: 0/);
 });
+// The rail is 262 px wide; one line needs ~300 px for icon, name, time, «ждёт обработки»,
+// «▶ Обработать» and ✕. On one line the name got 0 px and the button spilled out of the
+// card. Checked on renders at 760/1000/1300 px windows; jsdom has no layout.
+test("style.css: the pending rail row takes two lines, so its name and both buttons fit the rail", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const row = css.match(/\.rail-item\.pending \{[^}]*\}/);
+  assert.ok(row, ".rail-item.pending rule exists");
+  assert.match(row[0], /flex-wrap: wrap/);
+  assert.match(css, /\.rail-pending-line2 \{[^}]*flex-basis: 100%/);
+  assert.match(css, /\.rail-pending-line2 \.pending-play-btn \{[^}]*white-space: nowrap/);
+});
+test("pending rail row: icon, name, time and ✕ on the first line; status and ▶ on the second", async () => {
+  const { window, $, handlers } = await boot({ listHistory: async () => [] });
+  handlers.record({ event: "recorded", id: "2026-12-08T09-58-25-5jzs", name: "Запись", file: "/tmp/m.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  const row = $("historyList").querySelector(".rail-item.pending");
+  const first = [...row.children].filter((c) => !c.classList.contains("rail-pending-line2")).map((c) => c.className);
+  assert.deepEqual(first, ["queue-icon", "queue-name", "rail-pending-meta", "btn small ghost pending-del-btn"]);
+  const line2 = row.querySelector(":scope > .rail-pending-line2");
+  assert.ok(line2.querySelector(".rail-rec-badge.wait"));
+  assert.ok(line2.querySelector(".pending-play-btn"));
+});
 test("style.css: rail badges don't wrap into two lines; note-view header actions wrap instead of overflowing", () => {
   const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
   const badge = css.match(/\.rail-rec-badge \{[^}]*\}/);
