@@ -31,7 +31,7 @@ import signal
 import threading
 import argparse
 import warnings
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Pure-logic core (no fs/network/subprocess/sqlite/emit-log) — sibling module,
@@ -127,6 +127,72 @@ DEVICE_NAME = "Meeting Recorder Input"
 CHUNK = 1024
 RECORD_CHANNELS = 2
 RECORD_RATE = 44100
+# A WAV header stores the data size in 32 bits, so one file ends at 4 GiB — 6.2 h of
+# 48 kHz stereo. The mic used to be buffered in RAM and written at stop; past 4 GiB
+# Python's wave module failed on the header and left 8 bytes, "RIFFRIFF" (the 18.7 h
+# recording of 2026-11-17 and the 6.7 h one of 2026-12-07 lost their mic this way).
+# The mic is now written as it comes, in parts below this size: mic.wav, mic-2.wav, …
+MIC_PART_BYTES = 4_000_000_000
+
+
+def wav_part_path(path, n):
+    """Path of part n (1-based) of a WAV written in parts: mic.wav, mic-2.wav, mic-3.wav."""
+    p = Path(path)
+    return p if n == 1 else p.with_name(f"{p.stem}-{n}{p.suffix}")
+
+
+def wav_parts(path):
+    """Existing parts of `path` in order, stopping at the first missing one."""
+    parts, n = [], 1
+    while wav_part_path(path, n).exists():
+        parts.append(wav_part_path(path, n))
+        n += 1
+    return parts
+
+
+class PartedWavWriter:
+    """Writes mono 16-bit PCM to `path`, rolling over to path-2, path-3 … before a part
+    would pass `part_bytes`. A part is opened on its first write, so a recording with no
+    data leaves no file. wave's writeframes() patches the header after every write, so
+    each part stays a valid WAV even if the process is killed."""
+
+    def __init__(self, path, rate, part_bytes):
+        self.path = path
+        self.rate = rate
+        self.part_bytes = part_bytes
+        self.parts = []
+        self._wf = None
+        self._size = 0
+
+    def write(self, data):
+        if self._wf is not None and self._size + len(data) > self.part_bytes:
+            self._wf.close()
+            self._wf = None
+        if self._wf is None:
+            part = wav_part_path(self.path, len(self.parts) + 1)
+            part.parent.mkdir(parents=True, exist_ok=True)
+            self._wf = wave.open(str(part), "wb")
+            self._wf.setnchannels(1)
+            self._wf.setsampwidth(2)
+            self._wf.setframerate(self.rate)
+            self.parts.append(part)
+            self._size = 0
+        self._wf.writeframes(data)
+        self._size += len(data)
+
+    def close(self):
+        if self._wf is not None:
+            self._wf.close()
+            self._wf = None
+
+
+def downmix_to_mono16(data, channels):
+    """Average the channels of interleaved int16 PCM. Mono data is returned as is."""
+    if channels == 1:
+        return data
+    import numpy as np
+    frames = np.frombuffer(data, dtype="<i2").reshape(-1, channels)
+    return np.round(frames.mean(axis=1)).astype("<i2").tobytes()
 
 
 def list_devices():
@@ -202,8 +268,10 @@ def cmd_record(out_path, device_index):
     def stdin_watcher():
         for line in sys.stdin:
             if line.strip().lower() == "stop":
-                stop_flag["stop"] = True
                 break
+        # "stop", or EOF: main.js is gone (crash, force quit) — stop cleanly here
+        # instead of dying on the next write to the closed stdout pipe.
+        stop_flag["stop"] = True
 
     watcher = threading.Thread(target=stdin_watcher, daemon=True)
     watcher.start()
@@ -213,7 +281,7 @@ def cmd_record(out_path, device_index):
     except Exception:
         audioop = None
 
-    frames = []
+    writer = PartedWavWriter(out_path, rate, MIC_PART_BYTES)
     start = time.time()
     last_tick = -1
     last_level = 0.0
@@ -222,7 +290,7 @@ def cmd_record(out_path, device_index):
     try:
         while not stop_flag["stop"]:
             data = stream.read(CHUNK, exception_on_overflow=False)
-            frames.append(data)
+            writer.write(downmix_to_mono16(data, channels))
             now = time.time()
             elapsed = int(now - start)
             if elapsed != last_tick:
@@ -238,21 +306,15 @@ def cmd_record(out_path, device_index):
         stream.stop_stream()
         stream.close()
         pa.terminate()
+        writer.close()
 
-    if not frames:
+    if not writer.parts:
         emit("error", msg="Нет записанных данных")
         return
 
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    wf = wave.open(out_path, "wb")
-    wf.setnchannels(channels)
-    wf.setsampwidth(2)  # paInt16
-    wf.setframerate(rate)
-    wf.writeframes(b"".join(frames))
-    wf.close()
-
-    size_mb = Path(out_path).stat().st_size / (1024 * 1024)
-    log(f"💾 Аудио сохранено: {size_mb:.1f} MB")
+    size_mb = sum(p.stat().st_size for p in writer.parts) / (1024 * 1024)
+    parts_note = f" в {len(writer.parts)} частях" if len(writer.parts) > 1 else ""
+    log(f"💾 Аудио сохранено: {size_mb:.1f} MB{parts_note}")
     emit("recorded", file=out_path, size_mb=round(size_mb, 2))
 
 
@@ -270,6 +332,16 @@ _CORRECT_CHUNK_CHARS = 2000
 # ──────────────────────────────────────────────────────────────────────────
 # Processing pipeline (refactored from meeting_simple_v9.py)
 # ──────────────────────────────────────────────────────────────────────────
+def _parse_note_stamp(stamp):
+    """datetime for a note stamp "YYYY-MM-DD-HHMMSS", or None for anything else."""
+    if not isinstance(stamp, str) or len(stamp) != 17:
+        return None
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%d-%H%M%S")
+    except ValueError:
+        return None
+
+
 class Pipeline:
     def __init__(self, out_dir, engine="mlx", diarize=True, cache_dir=None,
                  language="ru", do_summary=True, template="", db_path=None, glossary="",
@@ -290,6 +362,10 @@ class Pipeline:
         # behaviour, byte-identical (see _build_initial_prompt).
         self.GLOSSARY_USAGE = glossary_usage or {}
         self.AUTHOR_NAME = author_name    # display name seeded for the auto-detected mic-dominant speaker
+        # Set by process(): the note's stamp as a datetime, and the meeting day when the
+        # caller knows when the meeting was recorded (None for an imported file).
+        self._note_dt = None
+        self._meeting_day = None
         # Overrides the loaded LM Studio model for MECHANICAL calls only (glossary
         # correction, title, glossary suggestions) — see correct_glossary_llm/
         # generate_title/suggest_glossary_terms. Empty = omit "model" from the
@@ -785,14 +861,9 @@ class Pipeline:
         # deterministic given the same two files, see estimate_start_offset_ms.
         mic_delay_ms, sys_delay_ms, _ = estimate_start_offset_ms(mic_file, system_file)
 
-        def full_track(path):
-            with wave.open(str(path), "rb") as w:
-                duration_s = w.getnframes() / float(w.getframerate())
-            return _read_mono_decimated(path, duration_s + 1.0, 16000)
-
         try:
-            mic_raw = full_track(mic_file)
-            sys_raw = full_track(system_file)
+            mic_raw = _read_track_mono(mic_file, 16000)
+            sys_raw = _read_track_mono(system_file, 16000)
         except Exception as e:
             log(f"Авто-«Я»: ошибка чтения WAV ({e}) — пропуск")
             return None
@@ -812,8 +883,8 @@ class Pipeline:
             import numpy as np
             mic_pad = int(round(mic_delay_ms * 16000 / 1000))
             sys_pad = int(round(sys_delay_ms * 16000 / 1000))
-            mic_collapsed = np.concatenate([np.zeros(mic_pad), mic_raw]) if mic_pad else mic_raw
-            sys_collapsed = np.concatenate([np.zeros(sys_pad), sys_raw]) if sys_pad else sys_raw
+            mic_collapsed = np.concatenate([np.zeros(mic_pad, mic_raw.dtype), mic_raw]) if mic_pad else mic_raw
+            sys_collapsed = np.concatenate([np.zeros(sys_pad, sys_raw.dtype), sys_raw]) if sys_pad else sys_raw
 
         scores = compute_speaker_dominance(timeline, mic_collapsed, sys_collapsed, rate=16000)
         for label, s in scores.items():
@@ -871,7 +942,7 @@ class Pipeline:
                 sys_msg += " Answer in English."
             user_msg = (
                 f"{user_prompt.strip()}\n\n"
-                f"Сегодняшняя дата: {datetime.now().strftime('%Y-%m-%d')}\n\n"
+                f"{self.meeting_date_line()}\n\n"
                 f"ТРАНСКРИПТ ВСТРЕЧИ:\n{transcript}"
             )
             payload = {
@@ -1088,13 +1159,43 @@ class Pipeline:
     def set_title(self, note, title):
         return self.set_frontmatter(note, {"title": title})
 
+    def _free_stamp(self, stamp):
+        """`stamp`, or the next second free in the vault. Two recordings started within
+        one second share a start stamp: the second would overwrite the first one's note,
+        skip its own audio copy, and main.js would then delete its recording folder."""
+        while any(self.OBSIDIAN_PATH.glob(f"meeting-{stamp}*")):
+            stamp = (_parse_note_stamp(stamp) + timedelta(seconds=1)).strftime("%Y-%m-%d-%H%M%S")
+        return stamp
+
+    def _adopt_older_audio(self, old_stamp_file, stamp, suffix):
+        """An attempt made before v1.4.22 copied the recording into the vault under its
+        processing time. If no note uses that copy, rename it instead of copying the
+        recording a second time."""
+        if not (old_stamp_file and old_stamp_file.exists()):
+            return
+        old = old_stamp_file.read_text(encoding="utf-8").strip()
+        if not _parse_note_stamp(old) or old == stamp:
+            return
+        src = self.OBSIDIAN_PATH / f"meeting-{old}{suffix}"
+        dst = self.OBSIDIAN_PATH / f"meeting-{stamp}{suffix}"
+        if src.exists() and not dst.exists() and not any(self.OBSIDIAN_PATH.glob(f"meeting-{old}*.md")):
+            os.replace(src, dst)
+            log(f"Аудио прошлой попытки переименовано: {src.name} → {dst.name}")
+
+    def meeting_date_line(self):
+        """Date line of the summary prompt; the model takes the note's date from it. A
+        recording knows its meeting day; an imported file only knows today."""
+        if self._meeting_day:
+            return f"Дата встречи: {self._meeting_day}"
+        return f"Сегодняшняя дата: {datetime.now().strftime('%Y-%m-%d')}"
+
     def headline_note(self):
-        d = datetime.now()
+        d = self._note_dt or datetime.now()
         return (f"---\ntype: meeting\ndate: {d.strftime('%Y-%m-%d')}\ntags: #meeting\n---\n\n"
                 f"# Встреча {d.strftime('%d.%m.%Y')}\n")
 
     def basic_note(self, transcript):
-        d = datetime.now()
+        d = self._note_dt or datetime.now()
         return (f"---\ntype: meeting\ndate: {d.strftime('%Y-%m-%d')}\ntags: #meeting\n---\n\n"
                 f"# Встреча {d.strftime('%d.%m.%Y')}\n\n"
                 f"## 📝 Сводка\n\n*LLM-обработка недоступна (LM Studio не отвечает).*\n")
@@ -1137,21 +1238,34 @@ class Pipeline:
 
     # ── main entry ──────────────────────────────────────────────────────────
     def process(self, audio_file, user_prompt, keep_audio_in_obsidian=True,
-                mic_file=None, system_file=None, origin=None, version=None):
+                mic_file=None, system_file=None, origin=None, version=None, recorded_at=None):
         self.OBSIDIAN_PATH.mkdir(parents=True, exist_ok=True)
+        # A recording is named and dated by when it was recorded (main.js passes the
+        # local start time as the same YYYY-MM-DD-HHMMSS stamp); an imported file only
+        # knows when it is processed.
+        recorded_at = recorded_at if _parse_note_stamp(recorded_at) else None
         timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")  # seconds → no same-minute collision
+        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
+        src_suffix = Path(audio_file).suffix.lower() or ".wav"
 
         # Reuse a stable stamp across re-runs of the SAME source (cached) so Retry/Fresh
         # overwrite one note + one audio file instead of piling up duplicates per run.
-        stamp_file = self._cache("stamp.txt")
-        if stamp_file:
-            if stamp_file.exists():
-                timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
-            else:
+        # A recording caches its stamp under its own name: a stamp.txt left by an attempt
+        # before v1.4.22 holds that attempt's processing time and must not win.
+        stamp_file = self._cache("stamp-recorded.txt" if recorded_at else "stamp.txt")
+        if stamp_file and stamp_file.exists():
+            timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
+        else:
+            if recorded_at:
+                timestamp = self._free_stamp(recorded_at)
+                self._adopt_older_audio(self._cache("stamp.txt"), timestamp, src_suffix)
+            if stamp_file:
                 stamp_file.write_text(timestamp, encoding="utf-8")
+        # One value for the file name, the frontmatter date, the heading, the index and
+        # the summary prompt (with a summary the model writes date and heading from it).
+        self._note_dt = _parse_note_stamp(timestamp) or datetime.now()
+        self._meeting_day = self._note_dt.strftime("%Y-%m-%d") if recorded_at else None
 
-        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
-        src_suffix = Path(audio_file).suffix.lower() or ".wav"
         audio_basename = f"meeting-{timestamp}{src_suffix}"
         vault_audio = self.OBSIDIAN_PATH / audio_basename
 
@@ -1435,7 +1549,7 @@ class Pipeline:
                 _db_upsert(conn, {
                     "note": str(note_path), "stamp": f"{timestamp}{stamp_suffix}",
                     "title": title, "template": self.TEMPLATE, "language": self.LANGUAGE,
-                    "date": datetime.now().strftime("%Y-%m-%d"),
+                    "date": self._note_dt.strftime("%Y-%m-%d"),
                     "audio": str(vault_audio if keep_audio_in_obsidian else audio_file),
                     "mtime": note_path.stat().st_mtime, "source": source,
                     "version": version if isinstance(version, int) and version > 0 else 1})
@@ -1491,7 +1605,7 @@ def cmd_process(args):
     try:
         pipe.process(args.infile, prompt, keep_audio_in_obsidian=args.keep_audio,
                      mic_file=args.mic, system_file=args.system, origin=args.origin,
-                     version=args.version)
+                     version=args.version, recorded_at=args.recorded_at)
     except Exception as e:
         import traceback
         emit("error", msg=f"{e}")
@@ -1509,16 +1623,41 @@ def _read_mono_decimated(path, max_seconds, target_rate):
     channel count or sample rate — both are read from the WAV header (mic is 1 or 2ch,
     device-dependent rate; system.wav is fixed mono/16000, but this stays generic).
     Returns a 1-D numpy float64 array."""
-    import numpy as np
-    from fractions import Fraction
-    from scipy.signal import resample_poly
-
     with wave.open(str(path), "rb") as w:
         rate = w.getframerate()
         channels = w.getnchannels()
         sampwidth = w.getsampwidth()
         n_frames = min(w.getnframes(), int(max_seconds * rate))
         raw = w.readframes(n_frames)
+    return _pcm_to_mono_resampled(raw, sampwidth, channels, rate, target_rate)
+
+
+def _read_track_mono(path, target_rate, block_seconds=300):
+    """A whole track — every part of it, see wav_parts — as mono float32 at
+    `target_rate`, read block by block. A multi-hour mic track (2026-12-07: 6.7 h) never
+    sits in memory at its native rate or as float64 (reading it whole used to take tens
+    of GB); the result is 64 KB per second of audio, twice that for a moment while the
+    blocks are joined."""
+    import numpy as np
+    blocks = []
+    for part in wav_parts(path):
+        with wave.open(str(part), "rb") as w:
+            rate, channels, sampwidth = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            n = max(1, int(block_seconds * rate))
+            while True:
+                raw = w.readframes(n)
+                if not raw:
+                    break
+                blocks.append(_pcm_to_mono_resampled(raw, sampwidth, channels, rate, target_rate)
+                              .astype(np.float32))
+    return np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
+
+
+def _pcm_to_mono_resampled(raw, sampwidth, channels, rate, target_rate):
+    """Raw PCM frames → 1-D float64 mono at `target_rate`."""
+    import numpy as np
+    from fractions import Fraction
+    from scipy.signal import resample_poly
 
     # PCM-8 is unsigned (0..255) per the WAV spec, unlike PCM-16/32 which are
     # signed — read it as uint8 and center on 128 so it lands on the same
@@ -1610,9 +1749,24 @@ def build_mix_filter(n, delays_ms):
     return (";".join(parts), "[a]")
 
 
+def _ffmpeg_audio_input(path, list_files):
+    """ffmpeg input args for one track. A WAV written in parts (see PartedWavWriter)
+    goes in as one concat-demuxer input; its list file is appended to `list_files`
+    for the caller to remove."""
+    parts = wav_parts(path)
+    if len(parts) <= 1:
+        return ["-i", str(path)]
+    lst = Path(path).with_name(f"{Path(path).stem}-parts.txt")
+    quoted = ("'" + str(p.resolve()).replace("'", "'\\''") + "'" for p in parts)
+    lst.write_text("".join(f"file {q}\n" for q in quoted), encoding="utf-8")
+    list_files.append(lst)
+    return ["-f", "concat", "-safe", "0", "-i", str(lst)]
+
+
 def cmd_mix(mic, system, out, mic_delay=0, sys_delay=0):
     """Mix mic.wav + system.wav → mono 16k mixed.wav (ffmpeg amix).
-    Delays the later-started track by its measured offset. One track → plain re-encode."""
+    Delays the later-started track by its measured offset. One track → plain re-encode.
+    A mic written in parts (mic.wav, mic-2.wav, …) is joined first."""
     import shutil
     import subprocess
     ffmpeg = shutil.which("ffmpeg")
@@ -1632,15 +1786,18 @@ def cmd_mix(mic, system, out, mic_delay=0, sys_delay=0):
         md, sd, _ = estimate_start_offset_ms(inputs[0], inputs[1])
         delays = [md, sd]
     Path(out).parent.mkdir(parents=True, exist_ok=True)
+    list_files = []
     try:
         if len(inputs) == 1:
             log("Микс: одна дорожка — простая перекодировка")
-            subprocess.run([ffmpeg, "-y", "-i", inputs[0], "-ac", "1", "-ar", "16000", out],
+            subprocess.run([ffmpeg, "-y", *_ffmpeg_audio_input(inputs[0], list_files),
+                            "-ac", "1", "-ar", "16000", out],
                            check=True, capture_output=True)
         else:
             fc, mapl = build_mix_filter(2, delays)
             log(f"Микс mic + system (amix, delays={delays}мс)")
-            subprocess.run([ffmpeg, "-y", "-i", inputs[0], "-i", inputs[1],
+            subprocess.run([ffmpeg, "-y", *_ffmpeg_audio_input(inputs[0], list_files),
+                            *_ffmpeg_audio_input(inputs[1], list_files),
                             "-filter_complex", fc, "-map", mapl,
                             "-ac", "1", "-ar", "16000", out],
                            check=True, capture_output=True)
@@ -1648,6 +1805,9 @@ def cmd_mix(mic, system, out, mic_delay=0, sys_delay=0):
     except subprocess.CalledProcessError as e:
         err = e.stderr.decode(errors="ignore")[-300:] if e.stderr else str(e)
         emit("error", msg=f"ffmpeg mix: {err}")
+    finally:
+        for f in list_files:
+            f.unlink(missing_ok=True)
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -2944,6 +3104,8 @@ def main():
     # deliberate История reprocess; a plain record/import run never sends this, so the
     # default (None) preserves today's behaviour exactly (see Pipeline.process).
     p_proc.add_argument("--version", type=int, default=None)
+    # Local start time of a recording (YYYY-MM-DD-HHMMSS) — names and dates its note.
+    p_proc.add_argument("--recorded-at", dest="recorded_at", default=None)
     # Fast model for mechanical LLM calls only (correct/title/suggest) — see Pipeline.FAST_MODEL.
     p_proc.add_argument("--fast-model", dest="fast_model", default="")
     # Main model for substantive LLM calls (summary/speaker-inference/actions) — see
