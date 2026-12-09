@@ -22,6 +22,7 @@ const {
   parseFfmpegVersion,
   whisperModelDir, vadJitPath, diarizationModelDirs, appReadinessStatus,
   cleanupPartialModelCache, modelCacheDirsFor, dirSizeBytes, compareVersions, pickUpdateAsset, lmModelChoices,
+  processedPendingDrop,
 } = require("./lib/mainutil");
 // M4 arch-audit: single source of truth for backend.py's event-name protocol —
 // see lib/events.js's own comment for the cross-lock this closes.
@@ -532,6 +533,24 @@ function savePendingManifest(recordings) {
   writeJsonAtomic(PENDING_FILE, { recordings });
 }
 
+// A processing run finished and saved its note: the recording it read leaves the
+// pending queue and its session dir goes away. Called from process-audio's onClose,
+// i.e. after the backend process exited — remove-pending-recording refuses while
+// procProc is alive, and "done" always arrives before the exit, so a renderer-side
+// remove on "done" never took effect (every processed recording since 2026-07-19
+// stayed in pending.json and came back as "ждёт обработки" after a restart).
+// Runs inside a process close handler, so it never throws.
+function dropProcessedPending(audioFile, savedAudio) {
+  try {
+    const drop = processedPendingDrop(loadPendingManifest(), audioFile, savedAudio, fs.existsSync);
+    if (!drop) return;
+    savePendingManifest(drop.rest);
+    if (drop.entry.dir) fs.rmSync(drop.entry.dir, { recursive: true, force: true });
+  } catch (e) {
+    console.error("[pending] processed recording not dropped from the queue:", e);
+  }
+}
+
 // ── История trash (30-day retention) ─────────────────────────────────────────
 // Trash manifest ({ entries: [...] }) — same shape convention as pending.json's
 // { recordings: [...] } above. Lives inside the trash dir itself (<root>/.trash/
@@ -954,8 +973,8 @@ ipcMain.handle("list-pending-recordings", async () => {
 });
 
 // Remove one pending recording: delete its permanent session dir + drop the
-// manifest entry. Used both for an explicit user delete and after a pending
-// recording has been processed successfully.
+// manifest entry. Used for an explicit user delete (✕); a successfully processed
+// recording is dropped by dropProcessedPending instead.
 ipcMain.handle("remove-pending-recording", async (_e, id) => {
   // Mirrors delete-history-note/delete-history-recording's own procProc guard: a
   // reprocess run may be actively reading this very entry's mixed.wav (--in) when
@@ -1115,10 +1134,11 @@ ipcMain.handle("process-audio", async (_e, opts) => {
   // UI-entered token wins over a shell env one; empty → backend skips diarization.
   const extraEnv = hfToken && hfToken.trim() ? { HF_TOKEN: hfToken.trim() } : {};
   let doneNote = null; // captured from the "done" event, used to auto-index on close
+  let doneAudio = null; // the note's audio copy, from the same event — see dropProcessedPending
   procProc = runBackend(
     args,
     (ev) => {
-      if (ev.event === EVENTS.DONE) doneNote = ev.note;
+      if (ev.event === EVENTS.DONE) { doneNote = ev.note; doneAudio = ev.audio; }
       send("process-event", ev);
     },
     (code, stderr) => {
@@ -1128,6 +1148,8 @@ ipcMain.handle("process-audio", async (_e, opts) => {
       if (glossaryUsageFile) { try { fs.unlinkSync(glossaryUsageFile); } catch {} } /* best-effort, same as promptFile above */
       procProc = null;
       procCanceled = false;
+      // The note is saved once "done" arrived, whatever the exit code of the teardown.
+      if (doneNote) dropProcessedPending(audioFile, doneAudio);
       // Fire-and-forget: resolves to the renderer above regardless; indexing runs after.
       if (!canceled && code === 0 && doneNote) triggerAutoIndex(doneNote);
     },

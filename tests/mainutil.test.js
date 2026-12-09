@@ -17,7 +17,7 @@ const {
   parseFfmpegVersion,
   hfCacheDir, whisperModelDir, vadJitPath, diarizationModelDirs, appReadinessStatus,
   modelCacheDirsFor, cleanupPartialModelCache, dirSizeBytes,
-  compareVersions, pickUpdateAsset, lmModelChoices,
+  compareVersions, pickUpdateAsset, lmModelChoices, processedPendingDrop,
 } = require("../lib/mainutil");
 const { EVENT_NAMES, EVENTS } = require("../lib/events");
 
@@ -804,6 +804,30 @@ test("upsertById: is pure — never mutates the input list or entry", () => {
 test("upsertById: empty list appends as the sole entry", () => {
   const next = upsertById([], { id: "a", v: 1 });
   assert.deepEqual(next, [{ id: "a", v: 1 }]);
+});
+
+// ── pending manifest: drop the recording a finished run consumed ─────────────
+const PENDING = [
+  { id: "a", dir: "/rec/a", mixed: "/rec/a/mixed.wav" },
+  { id: "b", dir: "/rec/b", mixed: "/rec/b/mixed.wav" },
+];
+test("processedPendingDrop: drops the entry whose mixed file the run processed", () => {
+  const drop = processedPendingDrop(PENDING, "/rec/b/mixed.wav", "/vault/meeting-x.wav", () => true);
+  assert.equal(drop.entry.id, "b");
+  assert.deepEqual(drop.rest.map((r) => r.id), ["a"]);
+  assert.equal(PENDING.length, 2, "input manifest must stay untouched");
+});
+test("processedPendingDrop: a run on audio outside the queue (import, История reprocess) drops nothing", () => {
+  assert.equal(processedPendingDrop(PENDING, "/vault/meeting-y.wav", "/vault/meeting-y.wav", () => true), null);
+});
+test("processedPendingDrop: keeps the entry when the note's audio copy is missing — the session dir may be the only copy", () => {
+  assert.equal(processedPendingDrop(PENDING, "/rec/a/mixed.wav", null, () => true), null, "no audio in done");
+  assert.equal(processedPendingDrop(PENDING, "/rec/a/mixed.wav", "/rec/a/mixed.wav", () => true), null, "audio kept in place");
+  assert.equal(processedPendingDrop(PENDING, "/rec/a/mixed.wav", "/vault/m.wav", () => false), null, "copy not on disk");
+});
+test("processedPendingDrop: malformed manifest drops nothing", () => {
+  assert.equal(processedPendingDrop(null, "/rec/a/mixed.wav", "/vault/m.wav", () => true), null);
+  assert.equal(processedPendingDrop([null, {}], "/rec/a/mixed.wav", "/vault/m.wav", () => true), null);
 });
 
 // ── tray menu (macOS menu-bar icon) ──────────────────────────────────────────
