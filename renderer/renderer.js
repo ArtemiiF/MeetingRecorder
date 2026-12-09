@@ -1704,7 +1704,13 @@ async function toggleRecording() {
     setSysStatus("⏳ Свожу дорожки…", "");
     awaitingRecorded = true; // block #processLatestBtn until THIS recording's mix lands (see declaration)
     refreshRunBtn(); // state.recording just flipped false — #processLatestBtn must re-evaluate
-    await window.api.stopRecording();
+    const res = await window.api.stopRecording();
+    if (res && res.ok === false) {
+      // No mix is coming — don't leave «Свожу дорожки…» and #processLatestBtn waiting for it.
+      awaitingRecorded = false;
+      setSysStatus("❌ " + res.error, "warn");
+      refreshRunBtn();
+    }
   }
 }
 $("recBtn").addEventListener("click", toggleRecording);
@@ -1745,14 +1751,17 @@ window.api.onRecordEvent((ev) => {
     setSysStatus("🔊 Системный звук недоступен — пишу только микрофон. " + SYS_HELP, "warn");
     appendLog("⚠️ system audio: " + ev.msg);
   } else if (ev.event === "mic-error") {
-    // The mic is down; system audio records on and Stop stays available (main.js).
+    // The mic is down (main.js). With system audio the recording goes on and Stop stays;
+    // without it (alone) nothing records any more — stop, keeping what the mic wrote.
+    // ev.recording, not state.recording: at start this can arrive before startRecording resolves.
     const el = $("micStatus");
-    el.textContent = state.recording
-      ? "🎙 Микрофон недоступен — пишу только системный звук. " + ev.msg
-      : "🎙 Микрофон: " + ev.msg;
+    el.textContent = !ev.recording ? "🎙 Микрофон: " + ev.msg
+      : ev.alone ? "🎙 Микрофон отключился, системный звук не пишется — запись остановлена. " + ev.msg
+        : "🎙 Микрофон недоступен — пишу только системный звук. " + ev.msg;
     el.classList.remove("hidden");
     $("vuMic").style.width = "0%";
     appendLog("⚠️ mic: " + ev.msg);
+    if (ev.recording && ev.alone && state.recording) toggleRecording();
   } else if (ev.event === "disk-warning") {
     setSysStatus(ev.msg, "warn");
     appendLog(ev.msg);

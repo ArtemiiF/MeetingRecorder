@@ -809,27 +809,26 @@ ipcMain.handle("start-recording", async (_e, opts) => {
     micArgs.push("--device", String(micDevice));
   const sess = session;
   sess.startedAt = Date.now();
+  // The mic failed (busy, no permission, unplugged). As record "error" this flipped the
+  // UI to "not recording" while AudioTee kept writing — no Stop, and a new start got
+  // «Запись уже идёт». Reported once AudioTee's start has settled (see below): only then
+  // is it known whether system audio records on.
+  const micFailed = (msg) => {
+    sess.micErrored = true;
+    sess.micErrorMsg = msg;
+    if (sess.teeSettled) reportMicFailure(sess);
+  };
   recordProc = runBackend(
     micArgs,
     (ev) => {
       if (ev.event === EVENTS.RECORDED) sess.micRecorded = true;
-      if (ev.event === EVENTS.ERROR) {
-        // The mic failed (busy, no permission, unplugged) — not the recording: system
-        // audio records on, so the renderer keeps the recording UI and Stop. As
-        // "error" it flipped the UI to "not recording" while AudioTee kept writing.
-        sess.micErrored = true;
-        send("record-event", { event: "mic-error", msg: ev.msg });
-        return;
-      }
+      if (ev.event === EVENTS.ERROR) { micFailed(ev.msg); return; }
       send("record-event", ev); // forwards elapsed/log → timer + logs
     },
     (code, stderr) => {
       if (code !== 0 && stderr) send("record-event", { event: "log", msg: "[mic] " + stderr.slice(-300) });
       // A mic process that dies on its own mid-recording (not stopped) is a mic failure too.
-      if (code !== 0 && !sess.micErrored && !sess.stopping) {
-        sess.micErrored = true;
-        send("record-event", { event: "mic-error", msg: `процесс микрофона завершился (код ${code})` });
-      }
+      if (code !== 0 && !sess.micErrored && !sess.stopping) micFailed(`процесс микрофона завершился (код ${code})`);
       recordProc = null;
     }
   );
@@ -885,14 +884,31 @@ ipcMain.handle("start-recording", async (_e, opts) => {
     if (sysWav) { try { sysWav.close(); } catch {} sysWav = null; }
     tee = null;
   }
+  sess.teeSettled = true;
+  if (sess.micErrored) {
+    if (!tee) {
+      // Neither track records: this start failed.
+      sess.stopping = true;
+      return { ok: false, error: "Микрофон: " + sess.micErrorMsg };
+    }
+    reportMicFailure(sess);
+  }
   // low-disk warning goes last so it isn't clobbered by the system-audio status above
   if (diskVerdict.action === "warn") send("record-event", { event: "disk-warning", msg: diskVerdict.msg });
   return { ok: true };
 });
 
+// recording: true — the mic failed during the recording, not at its stop. alone: no
+// system audio either, so the renderer stops the recording (mixing what the mic wrote).
+function reportMicFailure(sess) {
+  send("record-event", { event: "mic-error", msg: sess.micErrorMsg, recording: !sess.stopping, alone: !tee });
+}
+
 // recording: stop both tracks, then mix → mixed.wav
 ipcMain.handle("stop-recording", async () => {
-  if (!recordProc && !tee) return { ok: false, error: "Запись не идёт" };
+  // A live session whose processes are gone (the mic died, no system audio) still stops:
+  // its mix keeps what the mic wrote.
+  if (!recordProc && !tee && !(session && !session.stopping)) return { ok: false, error: "Запись не идёт" };
   if (session) session.stopping = true; // the mic's exit from here on is the stop, not a failure
 
   // 1. stop system audio + finalize system.wav
@@ -978,7 +994,7 @@ ipcMain.handle("stop-recording", async () => {
 });
 
 // Fire-and-forget push from the renderer's 3 state.recording update sites
-// (start / stop / mic-error) — keeps the tray menu label + "REC" title in sync
+// (start / stop / a failed recording or mix) — keeps the tray menu label + "REC" title in sync
 // even while the window is hidden. One-way notification, no response expected,
 // hence ipcMain.on (not .handle).
 ipcMain.on("recording-state", (_e, recording) => {

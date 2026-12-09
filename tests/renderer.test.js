@@ -4726,7 +4726,7 @@ test("a mic failure keeps the recording going on system audio, with Stop availab
     stopRecording: async () => { stops++; return { ok: true }; },
   });
   $("recBtn").click(); await tick(window);
-  handlers.record({ event: "mic-error", msg: "Не удалось открыть аудиопоток: device busy" });
+  handlers.record({ event: "mic-error", msg: "Не удалось открыть аудиопоток: device busy", recording: true, alone: false });
   await tick(window);
   assert.equal($("recBtn").textContent, "■ Остановить");
   assert.ok(!$("recIndicator").classList.contains("hidden"), "still recording");
@@ -4747,15 +4747,61 @@ test("the mic warning clears when the next recording starts", async () => {
   assert.ok($("micStatus").classList.contains("hidden"));
 });
 
+test("a mic failure with no system audio either stops the recording, keeping what the mic wrote", async () => {
+  let stops = 0;
+  const { window, $, handlers } = await boot({ stopRecording: async () => { stops++; return { ok: true }; } });
+  $("recBtn").click(); await tick(window);
+  handlers.record({ event: "mic-error", msg: "boom", recording: true, alone: true });
+  await tick(window);
+  assert.equal(stops, 1, "stopped — its mix keeps what the mic wrote");
+  assert.equal($("recBtn").textContent, "● Начать запись");
+  assert.match($("micStatus").textContent, /системный звук не пишется — запись остановлена/);
+});
+
+test("a mic failure reported before the start returns still reads as during the recording", async () => {
+  const h = {};
+  const { window, $, handlers } = await boot({
+    startRecording: async () => {
+      h.handlers.record({ event: "mic-error", msg: "busy", recording: true, alone: false });
+      return { ok: true };
+    },
+  });
+  h.handlers = handlers;
+  $("recBtn").click(); await tick(window);
+  assert.match($("micStatus").textContent, /Микрофон недоступен — пишу только системный звук/);
+  assert.equal($("recBtn").textContent, "■ Остановить");
+});
+
+test("a refused stop does not leave the UI waiting for a mix", async () => {
+  const { window, $ } = await boot({ stopRecording: async () => ({ ok: false, error: "Запись не идёт" }) });
+  $("recBtn").click(); await tick(window);
+  $("recBtn").click(); await tick(window);
+  assert.match($("sysStatus").textContent, /Запись не идёт/);
+  assert.doesNotMatch($("sysStatus").textContent, /Свожу дорожки/);
+});
+
 test("main.js: a mic failure goes to the renderer as mic-error, never as the recording's error", () => {
   const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
   const start = mainSrc.match(/ipcMain\.handle\("start-recording"[\s\S]*?\n\}\);/)[0];
   const micSpawn = start.slice(start.indexOf("recordProc = runBackend("), start.indexOf("// system audio track"));
-  assert.match(micSpawn, /if \(ev\.event === EVENTS\.ERROR\) \{[^}]*send\("record-event", \{ event: "mic-error", msg: ev\.msg \}\);\s*return;/);
-  assert.match(micSpawn, /if \(code !== 0 && !sess\.micErrored && !sess\.stopping\) \{[^}]*event: "mic-error"/,
+  assert.match(micSpawn, /if \(ev\.event === EVENTS\.ERROR\) \{ micFailed\(ev\.msg\); return; \}/);
+  assert.match(micSpawn, /if \(code !== 0 && !sess\.micErrored && !sess\.stopping\) micFailed\(/,
     "a mic process that dies on its own mid-recording is a mic failure too");
+  assert.match(mainSrc, /function reportMicFailure\(sess\) \{\s*send\("record-event", \{ event: "mic-error", msg: sess\.micErrorMsg, recording: !sess\.stopping, alone: !tee \}\);/);
   const stop = mainSrc.match(/ipcMain\.handle\("stop-recording"[\s\S]*?\n\}\);/)[0];
   assert.match(stop, /if \(session\) session\.stopping = true;/);
+});
+
+test("main.js: a mic that fails before AudioTee settles, with no system audio, fails the start", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const start = mainSrc.match(/ipcMain\.handle\("start-recording"[\s\S]*?\n\}\);/)[0];
+  assert.match(start, /sess\.teeSettled = true;\s*if \(sess\.micErrored\) \{\s*if \(!tee\) \{[\s\S]*?return \{ ok: false, error: "Микрофон: " \+ sess\.micErrorMsg \};/);
+});
+
+test("main.js: stop-recording still stops a live session whose processes are gone", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const stop = mainSrc.match(/ipcMain\.handle\("stop-recording"[\s\S]*?\n\}\);/)[0];
+  assert.match(stop, /if \(!recordProc && !tee && !\(session && !session\.stopping\)\) return \{ ok: false/);
 });
 
 test("main.js: once the mic is down, system audio drives the recording timer", () => {
