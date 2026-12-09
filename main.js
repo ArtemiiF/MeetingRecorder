@@ -374,6 +374,9 @@ app.on("before-quit", async (e) => {
   // mic.wav is finalized by python only after it sees "stop" — must await before exit
   if (recordProc || tee) {
     e.preventDefault();
+    // The mic's exit from here on is the quit, not a mic failure — else the renderer
+    // would stop the recording and start a mix that outlives the app.
+    if (session) session.stopping = true;
     if (tee) { try { await tee.stop(); } catch {} /* best-effort */ try { if (sysWav) sysWav.close(); } catch {} /* best-effort */ tee = null; sysWav = null; }
     if (recordProc) {
       try { recordProc.stdin.write("stop\n"); } catch { recordProc.kill(); }

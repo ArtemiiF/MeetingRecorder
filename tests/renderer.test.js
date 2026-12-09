@@ -4798,6 +4798,19 @@ test("main.js: a mic that fails before AudioTee settles, with no system audio, f
   assert.match(start, /sess\.teeSettled = true;\s*if \(sess\.micErrored\) \{\s*if \(!tee\) \{[\s\S]*?return \{ ok: false, error: "Микрофон: " \+ sess\.micErrorMsg \};/);
 });
 
+test("main.js: quitting during a recording is not reported as a mic failure", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const quit = mainSrc.slice(mainSrc.indexOf('app.on("before-quit"'), mainSrc.indexOf('app.on("before-quit"') + 1500);
+  assert.match(quit, /if \(recordProc \|\| tee\) \{\s*e\.preventDefault\(\);[\s\S]*?if \(session\) session\.stopping = true;[\s\S]*?recordProc\.stdin\.write/);
+});
+
+test("a refused start shows its reason in the status line", async () => {
+  const { window, $ } = await boot({ startRecording: async () => ({ ok: false, error: "Микрофон: device busy" }) });
+  $("recBtn").click(); await tick(window);
+  assert.match($("sysStatus").textContent, /Микрофон: device busy/);
+  assert.equal($("recBtn").textContent, "● Начать запись");
+});
+
 test("main.js: stop-recording still stops a live session whose processes are gone", () => {
   const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
   const stop = mainSrc.match(/ipcMain\.handle\("stop-recording"[\s\S]*?\n\}\);/)[0];

@@ -1678,7 +1678,11 @@ async function toggleRecording() {
     setSysStatus("🔊 Системный звук: запуск…", "");
     $("micStatus").classList.add("hidden"); // the previous recording's mic warning
     const res = await window.api.startRecording({ micDevice });
-    if (!res.ok) { alert(res.error); return; }
+    if (!res.ok) {
+      setSysStatus("❌ " + res.error, "warn"); // not a stale «пишу только микрофон»
+      alert(res.error);
+      return;
+    }
     // The button's target is now the recording being made — if its mix fails, the
     // button must stay empty rather than fall back to the previous recording.
     newestRecordingId = null;
