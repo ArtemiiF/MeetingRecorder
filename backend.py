@@ -31,7 +31,7 @@ import signal
 import threading
 import argparse
 import warnings
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Pure-logic core (no fs/network/subprocess/sqlite/emit-log) — sibling module,
@@ -1102,6 +1102,29 @@ class Pipeline:
     def set_title(self, note, title):
         return self.set_frontmatter(note, {"title": title})
 
+    def _free_stamp(self, stamp):
+        """`stamp`, or the next second free in the vault. Two recordings started within
+        one second share a start stamp: the second would overwrite the first one's note,
+        skip its own audio copy, and main.js would then delete its recording folder."""
+        while any(self.OBSIDIAN_PATH.glob(f"meeting-{stamp}*")):
+            stamp = (_parse_note_stamp(stamp) + timedelta(seconds=1)).strftime("%Y-%m-%d-%H%M%S")
+        return stamp
+
+    def _adopt_older_audio(self, old_stamp_file, stamp, suffix):
+        """An attempt made before v1.4.22 copied the recording into the vault under its
+        processing time. If no note uses that copy, rename it instead of copying the
+        recording a second time."""
+        if not (old_stamp_file and old_stamp_file.exists()):
+            return
+        old = old_stamp_file.read_text(encoding="utf-8").strip()
+        if not _parse_note_stamp(old) or old == stamp:
+            return
+        src = self.OBSIDIAN_PATH / f"meeting-{old}{suffix}"
+        dst = self.OBSIDIAN_PATH / f"meeting-{stamp}{suffix}"
+        if src.exists() and not dst.exists() and not any(self.OBSIDIAN_PATH.glob(f"meeting-{old}*.md")):
+            os.replace(src, dst)
+            log(f"Аудио прошлой попытки переименовано: {src.name} → {dst.name}")
+
     def meeting_date_line(self):
         """Date line of the summary prompt; the model takes the note's date from it. A
         recording knows its meeting day; an imported file only knows today."""
@@ -1164,23 +1187,28 @@ class Pipeline:
         # local start time as the same YYYY-MM-DD-HHMMSS stamp); an imported file only
         # knows when it is processed.
         recorded_at = recorded_at if _parse_note_stamp(recorded_at) else None
-        timestamp = recorded_at or datetime.now().strftime("%Y-%m-%d-%H%M%S")  # seconds → no same-minute collision
+        timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")  # seconds → no same-minute collision
+        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
+        src_suffix = Path(audio_file).suffix.lower() or ".wav"
 
         # Reuse a stable stamp across re-runs of the SAME source (cached) so Retry/Fresh
         # overwrite one note + one audio file instead of piling up duplicates per run.
-        stamp_file = self._cache("stamp.txt")
-        if stamp_file:
-            if stamp_file.exists():
-                timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
-            else:
+        # A recording caches its stamp under its own name: a stamp.txt left by an attempt
+        # before v1.4.22 holds that attempt's processing time and must not win.
+        stamp_file = self._cache("stamp-recorded.txt" if recorded_at else "stamp.txt")
+        if stamp_file and stamp_file.exists():
+            timestamp = stamp_file.read_text(encoding="utf-8").strip() or timestamp
+        else:
+            if recorded_at:
+                timestamp = self._free_stamp(recorded_at)
+                self._adopt_older_audio(self._cache("stamp.txt"), timestamp, src_suffix)
+            if stamp_file:
                 stamp_file.write_text(timestamp, encoding="utf-8")
         # One value for the file name, the frontmatter date, the heading, the index and
-        # the summary prompt. A cached stamp (a retry) wins over the recording time.
+        # the summary prompt (with a summary the model writes date and heading from it).
         self._note_dt = _parse_note_stamp(timestamp) or datetime.now()
         self._meeting_day = self._note_dt.strftime("%Y-%m-%d") if recorded_at else None
 
-        # Preserve the source extension so e.g. an .m4a import is not mislabeled as .wav.
-        src_suffix = Path(audio_file).suffix.lower() or ".wav"
         audio_basename = f"meeting-{timestamp}{src_suffix}"
         vault_audio = self.OBSIDIAN_PATH / audio_basename
 

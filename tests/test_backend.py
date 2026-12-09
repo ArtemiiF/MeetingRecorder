@@ -722,12 +722,13 @@ def test_process_records_template_in_index_and_frontmatter(monkeypatch, tmp_path
 # ── note date = when the meeting was recorded, not when it was processed ──────
 # 2026-12-08: a recording made on 2026-12-07 was processed the next morning and saved
 # as "Встреча 08.12.2026", meeting-2026-12-08-….md, under 08.12 in История.
-def _process_recording(monkeypatch, tmp_path, recorded_at, summary=None, cache_dir=None, prompts=None):
+def _process_recording(monkeypatch, tmp_path, recorded_at, summary=None, cache_dir=None, prompts=None,
+                       do_summary=True):
     out = tmp_path / "v"
     db = str(tmp_path / "i.db")
     src = tmp_path / "in.wav"; src.write_bytes(b"x")
     p = backend.Pipeline(out_dir=str(out), diarize=False, template="Митинг", db_path=db,
-                         language="ru", cache_dir=cache_dir)
+                         language="ru", cache_dir=cache_dir, do_summary=do_summary)
     monkeypatch.setattr(p, "convert_to_mono", lambda f: f)
     monkeypatch.setattr(p, "remove_silence_vad", lambda f: (f, None))
     monkeypatch.setattr(p, "transcribe", lambda f: {"segments": [seg("hi", 0, 2)], "text": "x"})
@@ -767,14 +768,79 @@ def test_summary_prompt_keeps_todays_date_without_a_recording_time(monkeypatch, 
     assert prompts == [f"Сегодняшняя дата: {backend.datetime.now().strftime('%Y-%m-%d')}"]
 
 
-def test_process_keeps_a_cached_stamp_over_the_recording_time(monkeypatch, tmp_path):
-    # A retry of a run that already started reuses its stamp, so it overwrites one
-    # note + one vault audio copy instead of leaving a second pair behind.
+def test_summarize_sends_the_meeting_date_to_the_model(monkeypatch):
+    # With a summary the model writes the note's date and heading — from this line.
+    pipe = backend.Pipeline(out_dir="/tmp/mr-test-out", diarize=False, language="ru")
+    pipe._meeting_day = "2026-12-07"
+    calls = install_fake_requests(monkeypatch, payload={"choices": [{"message": {"content": "СВОДКА"}}]})
+    pipe.summarize("транскрипт", "сделай сводку")
+    user = calls["json"]["messages"][1]["content"]
+    assert "Дата встречи: 2026-12-07" in user
+    assert "Сегодняшняя дата" not in user
+
+
+def test_note_without_summary_is_dated_by_the_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", do_summary=False)
+    note = (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8")
+    assert "date: 2026-12-07" in note and "# Встреча 07.12.2026" in note
+
+
+def test_retry_of_a_recording_keeps_the_stamp_its_first_attempt_took(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp-recorded.txt").write_text("2026-12-07-120005", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-07-120005.md"]
+
+
+def test_recording_time_wins_over_a_stamp_cached_by_an_older_version(monkeypatch, tmp_path):
+    # Attempts before v1.4.22 cached their processing time; a retry must not keep it.
     cache = tmp_path / "cache"; cache.mkdir()
     (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
     out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-07-120004.md"]
+    assert "date: 2026-12-07" in (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8")
+    assert (cache / "stamp-recorded.txt").read_text(encoding="utf-8") == "2026-12-07-120004"
+
+
+def test_an_older_attempts_unused_vault_audio_is_renamed_not_copied_again(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-08-093000.wav").write_bytes(b"old copy")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert not (out / "meeting-2026-12-08-093000.wav").exists()
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"old copy"
+
+
+def test_an_older_attempts_vault_audio_used_by_a_note_stays(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-08-093000.wav").write_bytes(b"old copy")
+    (out / "meeting-2026-12-08-093000.md").write_text("---\ntitle: x\n---\n", encoding="utf-8")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert (out / "meeting-2026-12-08-093000.wav").read_bytes() == b"old copy"
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"x", "a fresh copy of this recording"
+
+
+def test_two_recordings_started_in_one_second_get_different_stamps(monkeypatch, tmp_path):
+    # The second would overwrite the first one's note, skip its own audio copy, and
+    # main.js would then delete its only recording folder.
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-07-120004.md").write_text("first", encoding="utf-8")
+    (out / "meeting-2026-12-07-120004.wav").write_bytes(b"first audio")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004")
+    assert (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8") == "first"
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"first audio"
+    assert (out / "meeting-2026-12-07-120005.md").exists()
+    assert (out / "meeting-2026-12-07-120005.wav").read_bytes() == b"x"
+
+
+def test_import_retry_keeps_its_cached_stamp(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, None, cache_dir=str(cache))
     assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-08-093000.md"]
-    assert "date: 2026-12-08" in (out / "meeting-2026-12-08-093000.md").read_text(encoding="utf-8")
 
 
 def test_process_ignores_a_malformed_recording_time(monkeypatch, tmp_path):
