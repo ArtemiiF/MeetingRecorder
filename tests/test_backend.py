@@ -719,6 +719,84 @@ def test_process_records_template_in_index_and_frontmatter(monkeypatch, tmp_path
     assert 'template: "Митинг"' in note  # frontmatter is the rebuildable source of truth
 
 
+# ── note date = when the meeting was recorded, not when it was processed ──────
+# 2026-12-08: a recording made on 2026-12-07 was processed the next morning and saved
+# as "Встреча 08.12.2026", meeting-2026-12-08-….md, under 08.12 in История.
+def _process_recording(monkeypatch, tmp_path, recorded_at, summary=None, cache_dir=None, prompts=None):
+    out = tmp_path / "v"
+    db = str(tmp_path / "i.db")
+    src = tmp_path / "in.wav"; src.write_bytes(b"x")
+    p = backend.Pipeline(out_dir=str(out), diarize=False, template="Митинг", db_path=db,
+                         language="ru", cache_dir=cache_dir)
+    monkeypatch.setattr(p, "convert_to_mono", lambda f: f)
+    monkeypatch.setattr(p, "remove_silence_vad", lambda f: (f, None))
+    monkeypatch.setattr(p, "transcribe", lambda f: {"segments": [seg("hi", 0, 2)], "text": "x"})
+
+    def fake_summarize(t, pr):
+        if prompts is not None:
+            prompts.append(p.meeting_date_line())
+        return summary
+    monkeypatch.setattr(p, "summarize", fake_summarize)
+    capture(p.process, str(src), "prompt", recorded_at=recorded_at)
+    conn = backend._db_connect(db)
+    items = backend._db_list(conn)
+    conn.close()
+    return out, items
+
+
+def test_process_names_and_dates_the_note_by_the_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004")
+    notes = list(out.glob("*.md"))
+    assert [n.name for n in notes] == ["meeting-2026-12-07-120004.md"]
+    note = notes[0].read_text(encoding="utf-8")
+    assert "date: 2026-12-07" in note
+    assert "# Встреча 07.12.2026" in note
+    assert (out / "meeting-2026-12-07-120004.wav").exists(), "the vault audio copy carries the same stamp"
+    assert items[0]["date"] == "2026-12-07" and items[0]["stamp"] == "2026-12-07-120004"
+
+
+def test_summary_prompt_gives_the_meeting_date_for_a_recording(monkeypatch, tmp_path):
+    prompts = []
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", prompts=prompts)
+    assert prompts == ["Дата встречи: 2026-12-07"]
+
+
+def test_summary_prompt_keeps_todays_date_without_a_recording_time(monkeypatch, tmp_path):
+    prompts = []
+    _process_recording(monkeypatch, tmp_path, None, prompts=prompts)
+    assert prompts == [f"Сегодняшняя дата: {backend.datetime.now().strftime('%Y-%m-%d')}"]
+
+
+def test_process_keeps_a_cached_stamp_over_the_recording_time(monkeypatch, tmp_path):
+    # A retry of a run that already started reuses its stamp, so it overwrites one
+    # note + one vault audio copy instead of leaving a second pair behind.
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-08-093000.md"]
+    assert "date: 2026-12-08" in (out / "meeting-2026-12-08-093000.md").read_text(encoding="utf-8")
+
+
+def test_process_ignores_a_malformed_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "../../etc")
+    names = [n.name for n in out.glob("*.md")]
+    assert len(names) == 1 and re.match(r"^meeting-\d{4}-\d{2}-\d{2}-\d{6}\.md$", names[0])
+
+
+def test_cli_process_passes_recorded_at(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_process(self, audio_file, user_prompt, **kw):
+        seen.update(kw)
+    monkeypatch.setattr(backend.Pipeline, "process", fake_process)
+    src = tmp_path / "in.wav"; src.write_bytes(b"x")
+    prompt = tmp_path / "p.txt"; prompt.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["backend.py", "process", "--in", str(src), "--prompt-file", str(prompt),
+                                      "--out-dir", str(tmp_path / "v"), "--recorded-at", "2026-12-07-120004"])
+    capture(backend.main)
+    assert seen.get("recorded_at") == "2026-12-07-120004"
+
+
 def test_cmd_classify_valid_category(monkeypatch, tmp_path):
     note = tmp_path / "n.md"; note.write_text("проект лендинг к марту", encoding="utf-8")
     install_fake_requests(monkeypatch, payload={"choices": [{"message": {
@@ -2099,7 +2177,7 @@ def test_find_device_index_matches_substring(monkeypatch):
 def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
     captured = {}
 
-    def fake_process(self, audio, prompt, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None):
+    def fake_process(self, audio, prompt, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None, recorded_at=None):
         captured["prompt"] = prompt
 
     monkeypatch.setattr(backend.Pipeline, "process", fake_process)
@@ -2111,7 +2189,7 @@ def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
         diarize=False, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     assert "краткую структурированную сводку" in captured["prompt"]
 
@@ -2119,7 +2197,7 @@ def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
 def test_cmd_process_forwards_user_prompt(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr(backend.Pipeline, "process",
-                        lambda self, a, p, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None: captured.update(p=p))
+                        lambda self, a, p, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None, recorded_at=None: captured.update(p=p))
     pf = tmp_path / "p.txt"
     pf.write_text("МОЙ КАСТОМНЫЙ ПРОМПТ")
     args = types.SimpleNamespace(
@@ -2127,7 +2205,7 @@ def test_cmd_process_forwards_user_prompt(monkeypatch, tmp_path):
         diarize=True, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     assert captured["p"] == "МОЙ КАСТОМНЫЙ ПРОМПТ"
 
@@ -2167,7 +2245,7 @@ def _offline_seen(monkeypatch, tmp_path, *, diarize, preset=None, repos=(), part
         diarize=diarize, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     return seen["offline"]
 

@@ -624,6 +624,38 @@ async function withTZ(tz, fn) {
   }
 }
 
+// 2026-12-08: a meeting recorded on 2026-12-07 and processed the next morning was saved
+// as "Встреча 08.12". The backend names and dates the note by --recorded-at.
+test("a recording is processed with its local start time, which names and dates its note", async () => {
+  await withTZ("Europe/Moscow", async () => {
+    const opts = [];
+    const { window, $, handlers } = await boot({ processAudio: async (o) => { opts.push(o); return { ok: true }; } });
+    handlers.record({ event: "recorded", id: "2026-12-07T09-00-04-vn7z", name: "Запись", file: "/rec/a/mixed.wav", mic: null, system: null, tracks: 1 });
+    $("historyList").querySelector(".pending-play-btn").click(); await tick(window);
+    assert.equal(opts[0].recordedAt, "2026-12-07-120004");
+  });
+});
+
+test("an imported file is processed without a recording time", async () => {
+  const opts = [];
+  const { window, $ } = await boot({
+    pickAudio: async () => ["/tmp/a.wav"],
+    processAudio: async (o) => { opts.push(o); return { ok: true }; },
+  });
+  goImportTab(window);
+  $("pickBtn").click(); await tick(window);
+  $("runBtn").click(); await tick(window);
+  assert.equal(opts.length, 1);
+  assert.ok(!("recordedAt" in opts[0]));
+});
+
+test("main.js: process-audio passes the recording time to the backend", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const handler = mainSrc.match(/ipcMain\.handle\("process-audio"[\s\S]*?\n\}\);/)[0];
+  assert.match(handler, /const \{[^}]*\brecordedAt\b[^}]*\} = opts;/);
+  assert.match(handler, /if \(recordedAt\) args\.push\("--recorded-at", String\(recordedAt\)\);/);
+});
+
 test("#processLatestBtn names its target by the recording's local time", async () => {
   await withTZ("Europe/Moscow", async () => {
     const { $, handlers } = await boot();
