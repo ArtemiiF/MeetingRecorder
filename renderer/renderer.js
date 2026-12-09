@@ -1323,8 +1323,8 @@ const QUEUE_STATUS_ICON = { queued: "⏳", pending: "⏳", running: "🔵", done
 
 // Set only while a single failed row is being retried via its own ↻ (retryQueueItem),
 // as opposed to a batch run advancing position-by-position through startQueueRun/
-// advanceQueue. advanceQueue reads this to record the retried row's outcome in place
-// without cascading into later rows that already carry their own terminal status.
+// continueQueue. continueQueue reads this to stop after the retried row instead of
+// cascading into later rows that already carry their own terminal status.
 let queueSingleRetry = false;
 
 // Replaces the queue wholesale (repeated pick = replace, not append — simplest
@@ -1370,13 +1370,11 @@ function renderImportQueue() {
 // processes it. There is no separate single-slot record flow.
 let activePendingId = null;   // id of the pending recording the in-flight run belongs to, if any
 let pendingBatchRunning = false; // true while "Обработать все" is driving the queue
-// Ids that already hit a synchronous processAudio reject during the CURRENT batch run
-// (main.js's pre-spawn guards — backend not installed, diarization cache miss, etc. —
-// reject before any real work starts, so nothing changes between immediate retries).
-// nextPendingWork() excludes these so continuePendingBatch advances past a row that
-// can't start, instead of re-picking the same row forever. Cleared on every fresh
-// startPendingBatch() — a new "Обработать все" click (or the row's own per-row ▶) can
-// still retry it.
+// Ids the CURRENT batch run has already tried — each row gets one attempt per run.
+// nextPendingWork() returns the earliest pending/failed row, so without this a row
+// that failed (a pre-spawn refusal from main.js, or a backend error) would be picked
+// again right away, forever. Cleared on every fresh startPendingBatch() — a new
+// "Обработать все" click (or the row's own per-row ▶) can still retry it.
 let pendingBatchSkipIds = new Set();
 
 // Builds one pending-recording row (icon + name + time + status badge + ▶/✕) for the
@@ -1527,8 +1525,9 @@ function deletePendingRecording(idx) {
 }
 
 // "Обработать все" — processes pending/failed rows one at a time through the single
-// procProc slot, mirroring startQueueRun/advanceQueue: a failed item continues the
-// batch, a success removes it (see finishPendingItem below).
+// procProc slot, mirroring startQueueRun/continueQueue: a failed item continues the
+// batch, a success removes it (see finishPendingItem below). The next row starts on
+// process-closed, never on done/error (see settleRun).
 function startPendingBatch() {
   if (state.recording || state.processing) return;
   pendingBatchRunning = true;
@@ -1539,19 +1538,18 @@ function continuePendingBatch() {
   if (!pendingBatchRunning) return;
   const item = nextPendingWork();
   if (!item) { pendingBatchRunning = false; return; }
+  pendingBatchSkipIds.add(item.id);
   runPendingItem(item);
 }
 $("pendingProcessAll").addEventListener("click", startPendingBatch);
 
-// Called from onProcessEvent's terminal branches when a run belonged to a pending
-// recording (activePendingId set). Returns true iff it did, so the caller knows
-// whether to continue a running batch.
+// Called from settleRun when the run belonged to a pending recording (activePendingId set).
 function finishPendingItem(outcome) {
-  if (activePendingId == null) return false;
+  if (activePendingId == null) return;
   const id = activePendingId;
   activePendingId = null;
   const idx = (state.pendingRecordings || []).findIndex((it) => it.id === id);
-  if (idx < 0) return false;
+  if (idx < 0) return;
   if (outcome === "done") {
     // Row only: main.js drops the manifest entry itself once the process exits
     // (dropProcessedPending) — it refuses a remove while the process is still alive.
@@ -1560,7 +1558,6 @@ function finishPendingItem(outcome) {
     state.pendingRecordings[idx].status = "failed";
   }
   renderRail();
-  return true;
 }
 
 // true while a run in progress/last-acted belongs to the import queue (vs. record mode).
@@ -1582,42 +1579,34 @@ function startQueueRun(fresh, override) {
   startProcessing(fresh, undefined, override);
 }
 
-// Called from onProcessEvent's terminal branches (done / error / non-canceled
-// process-closed) when the just-finished run belongs to the import queue.
-// Marks the current item, then auto-advances to the next queued item — a
-// per-item failure logs and continues (mirrors the download-models precedent),
-// it does not abort the batch.
-function advanceQueue(itemStatus) {
+// Called from settleRun when the run belongs to the import queue: records the current
+// item's outcome ("done" | "failed" | "canceled").
+function markQueueItem(itemStatus) {
   if (!queueActive()) return;
   const item = state.importQueue[state.queueIndex];
   if (item) item.status = itemStatus;
+  renderImportQueue();
+}
+
+// Called once the previous run's process is gone (process-closed, or a refusal before
+// spawn): starts the next queued item — a per-item failure continues the batch
+// (mirrors the download-models precedent). Cancel never gets here: it halts the batch.
+function continueQueue() {
+  if (!queueActive()) return;
   if (queueSingleRetry) {
-    // A single failed-row retry, not a batch run — record the outcome and stop;
-    // later rows already carry their own terminal status and must not be
-    // silently reprocessed as a side effect of retrying an earlier one.
+    // A single failed-row retry, not a batch run — stop after it; later rows
+    // already carry their own terminal status and must not be silently
+    // reprocessed as a side effect of retrying an earlier one.
     queueSingleRetry = false;
-    renderImportQueue();
     return;
   }
   const next = state.queueIndex + 1;
-  if (next < state.importQueue.length) {
-    state.queueIndex = next;
-    const nextItem = state.importQueue[state.queueIndex];
-    if (nextItem) nextItem.status = "running";
-    renderImportQueue();
-    startProcessing(false);
-  } else {
-    renderImportQueue();
-  }
-}
-
-// Cancel (stopBtn) halts the whole batch — the current item stops, the
-// remainder is left unprocessed with its status visible, no auto-advance.
-function markQueueItemCanceled() {
-  if (!queueActive()) return;
-  const item = state.importQueue[state.queueIndex];
-  if (item) item.status = "canceled";
+  if (next >= state.importQueue.length) return;
+  state.queueIndex = next;
+  const nextItem = state.importQueue[state.queueIndex];
+  if (nextItem) nextItem.status = "running";
   renderImportQueue();
+  startProcessing(false);
 }
 
 // Per-row retry for one failed batch element (see renderImportQueue's ↻ button) —
@@ -1842,6 +1831,12 @@ const STAGE_KEYS = Object.keys(STAGE_LABELS);
 
 let lastStage = null;
 let runEnded = false;             // guard so a clean end isn't overwritten by trailing process-closed
+// A run lasts from startProcessing until its backend process exits. The backend sends
+// done/error BEFORE it exits, and main.js refuses a new run while the process is alive
+// (procProc) — so done/error only record the outcome (settleRun), and the run ends,
+// starting the next queued item, on process-closed.
+let importRun = false;            // the in-flight run belongs to the import queue, not a pending recording
+let runOutcome = null;            // "done" | "failed" | "canceled" once settled, null before
 let selectedStage = STAGE_KEYS[0]; // which stage's logs the pane currently shows
 let logsByStage = {};
 
@@ -1905,6 +1900,9 @@ function pushLog(stageKey, msg) {
   if (selectedStage === stageKey) {
     const { logsId } = progressTargetIds();
     const el = $(logsId);
+    // #histLogs is gone once another note is opened while a История run is still
+    // finishing — the line stays in logsByStage, the run must still end cleanly.
+    if (!el) return;
     el.textContent += msg + "\n";
     el.scrollTop = el.scrollHeight;
   }
@@ -1974,6 +1972,8 @@ async function startProcessing(fresh, item, override) {
   // recording finished most recently" (that inference was the dual-path bug: a second
   // recording finishing mid-run could silently reassign it to the wrong id).
   activePendingId = item ? item.id : null;
+  importRun = !item;
+  runOutcome = null;
 
   const activePreset = state.presets[state.currentPreset] || {};
   const res = await window.api.processAudio({
@@ -1998,8 +1998,10 @@ async function startProcessing(fresh, item, override) {
     ...(override && override.version ? { version: override.version } : {}),
     // auto-«Я»: only meaningful for a record-sourced mic/system pair — import mode
     // never passes an item, so these stay undefined and the backend sees identical
-    // argv to today.
-    ...(item ? { micFile: item.mic, systemFile: item.system, authorName: state.authorName }
+    // argv to today. recordedAt: the recording's local start time names and dates
+    // its note (an id is a UTC stamp; an imported file has no recording time).
+    ...(item ? { micFile: item.mic, systemFile: item.system, authorName: state.authorName,
+                 recordedAt: localStamp(item.stamp || item.id) }
              // note-origin typing for a plain import: a picked batch (N>1 files queued)
              // vs a single picked file — the backend only reads this when there's no
              // mic/system track (a pending recording always wins as "recording").
@@ -2008,24 +2010,12 @@ async function startProcessing(fresh, item, override) {
   if (res && res.ok === false) {
     appendLog("❌ " + res.error);
     finishProcessing();
-    // TODO 2026-07-06: this synchronous reject (desync main↔renderer — main.js
-    // refused before the backend ever started) used to skip finishPendingItem
-    // entirely, leaving a pending-recording row stuck at status:"running" forever
-    // (no reprocess, no delete) since activePendingId was already set above.
-    // Tail 2026-07-22: finishPendingItem alone left «Обработать все» stalled on this
-    // row too — unlike the terminal onProcessEvent branches below, nothing chained to
-    // continuePendingBatch(). Critic-caught defect in a first pass at this fix: naively
-    // mirroring those branches (chain unconditionally) is NOT safe here — this reject
-    // fires from main.js's own pre-spawn guards (busy/backend-not-installed/diarize-
-    // cache-miss — see the ipcMain.handle("process-audio",...) checks in main.js), none
-    // of which change on their own between immediate retries. nextPendingWork() always
-    // returns the earliest pending/failed row, so an unconditional chain would re-pick
-    // THIS SAME row over and over — a busy-loop with no real backoff (unlike a genuine
-    // backend "error" event, which only ever happens after the process actually ran for
-    // some real wall-clock time, and so can't hit these pre-spawn causes at all).
-    // Record the id first so nextPendingWork advances past it instead of retrying it.
-    if (item) pendingBatchSkipIds.add(item.id);
-    if (finishPendingItem("failed") && pendingBatchRunning) continuePendingBatch();
+    // main.js refused before spawning (busy / backend not installed / diarization
+    // cache miss / file still growing — see its process-audio guards). The row must
+    // not stay "running", and a batch moves on: «Обработать все» never re-picks a row
+    // it already tried this run (pendingBatchSkipIds), the import queue moves by position.
+    settleRun("failed");
+    continueAfterRun(); // no process was spawned, so no process-closed will follow
   }
 }
 
@@ -2044,6 +2034,21 @@ $("stopBtn").addEventListener("click", async () => {
   $("stopBtn").disabled = true;
   await window.api.cancelProcess();
 });
+
+// Records the run's outcome on its row (pending recording or import item). The first
+// call wins: an error followed by a non-zero exit is still one failure.
+function settleRun(outcome) {
+  if (runOutcome) return;
+  runOutcome = outcome;
+  if (importRun) markQueueItem(outcome);
+  else finishPendingItem(outcome === "done" ? "done" : "failed");
+}
+
+// Starts the next item of whichever batch the finished run belonged to.
+function continueAfterRun() {
+  if (importRun) continueQueue();
+  else if (pendingBatchRunning) continuePendingBatch();
+}
 
 window.api.onProcessEvent((ev) => {
   if (ev.event === "stage") {
@@ -2068,38 +2073,31 @@ window.api.onProcessEvent((ev) => {
     mergeGlossarySuggestions(ev.suggestions);
     mergeGlossaryUsage(ev.glossary_usage);
     runEnded = true;
-    finishProcessing();
     refreshHistory();
-    advanceQueue("done");
-    if (finishPendingItem("done") && pendingBatchRunning) continuePendingBatch();
+    settleRun("done");
   } else if (ev.event === "error") {
     appendLog("❌ " + ev.msg);
     markRunFailed();
-    finishProcessing();
-    advanceQueue("failed");
-    if (finishPendingItem("failed") && pendingBatchRunning) continuePendingBatch();
+    settleRun("failed");
   } else if (ev.event === "process-closed") {
-    let failedAdvance = false;
-    if (ev.canceled) {
+    if (ev.canceled && !runOutcome) {
       appendLog("⏹ Остановлено — прогресс сохранён, нажми «↻ Повторить» чтобы продолжить");
       if (lastStage) setStageClass(lastStage, "skip");
       runEnded = true;
-      markQueueItemCanceled(); // cancel halts the whole batch — no auto-advance
-      finishPendingItem("failed"); // no pending status for "canceled" — mark failed, retry via ▶
-      pendingBatchRunning = false; // cancel halts a running batch too, same as the import queue
     } else if (ev.code !== 0 && !runEnded) {
       if (ev.stderr) appendLog("[backend] " + ev.stderr.slice(-600));
       appendLog("❌ Обработка прервана (код " + ev.code + ")");
       markRunFailed();
-      failedAdvance = true;
     } else if (ev.code !== 0 && ev.stderr) {
       appendLog("[backend] " + ev.stderr.slice(-600));
     }
+    // A pending row has no "canceled" status — it falls back to failed, retry via ▶.
+    settleRun(ev.canceled ? "canceled" : "failed"); // no-op when done/error already settled it
     finishProcessing();
-    if (failedAdvance) {
-      advanceQueue("failed");
-      if (finishPendingItem("failed") && pendingBatchRunning) continuePendingBatch();
-    }
+    // Stop halts the whole batch, import queue and «Обработать все» alike — also when
+    // it lands after done, while the process was already on its way out.
+    if (ev.canceled) pendingBatchRunning = false;
+    else continueAfterRun();
   }
 });
 

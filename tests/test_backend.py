@@ -719,6 +719,150 @@ def test_process_records_template_in_index_and_frontmatter(monkeypatch, tmp_path
     assert 'template: "Митинг"' in note  # frontmatter is the rebuildable source of truth
 
 
+# ── note date = when the meeting was recorded, not when it was processed ──────
+# 2026-12-08: a recording made on 2026-12-07 was processed the next morning and saved
+# as "Встреча 08.12.2026", meeting-2026-12-08-….md, under 08.12 in История.
+def _process_recording(monkeypatch, tmp_path, recorded_at, summary=None, cache_dir=None, prompts=None,
+                       do_summary=True):
+    out = tmp_path / "v"
+    db = str(tmp_path / "i.db")
+    src = tmp_path / "in.wav"; src.write_bytes(b"x")
+    p = backend.Pipeline(out_dir=str(out), diarize=False, template="Митинг", db_path=db,
+                         language="ru", cache_dir=cache_dir, do_summary=do_summary)
+    monkeypatch.setattr(p, "convert_to_mono", lambda f: f)
+    monkeypatch.setattr(p, "remove_silence_vad", lambda f: (f, None))
+    monkeypatch.setattr(p, "transcribe", lambda f: {"segments": [seg("hi", 0, 2)], "text": "x"})
+
+    def fake_summarize(t, pr):
+        if prompts is not None:
+            prompts.append(p.meeting_date_line())
+        return summary
+    monkeypatch.setattr(p, "summarize", fake_summarize)
+    capture(p.process, str(src), "prompt", recorded_at=recorded_at)
+    conn = backend._db_connect(db)
+    items = backend._db_list(conn)
+    conn.close()
+    return out, items
+
+
+def test_process_names_and_dates_the_note_by_the_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004")
+    notes = list(out.glob("*.md"))
+    assert [n.name for n in notes] == ["meeting-2026-12-07-120004.md"]
+    note = notes[0].read_text(encoding="utf-8")
+    assert "date: 2026-12-07" in note
+    assert "# Встреча 07.12.2026" in note
+    assert (out / "meeting-2026-12-07-120004.wav").exists(), "the vault audio copy carries the same stamp"
+    assert items[0]["date"] == "2026-12-07" and items[0]["stamp"] == "2026-12-07-120004"
+
+
+def test_summary_prompt_gives_the_meeting_date_for_a_recording(monkeypatch, tmp_path):
+    prompts = []
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", prompts=prompts)
+    assert prompts == ["Дата встречи: 2026-12-07"]
+
+
+def test_summary_prompt_keeps_todays_date_without_a_recording_time(monkeypatch, tmp_path):
+    prompts = []
+    _process_recording(monkeypatch, tmp_path, None, prompts=prompts)
+    assert prompts == [f"Сегодняшняя дата: {backend.datetime.now().strftime('%Y-%m-%d')}"]
+
+
+def test_summarize_sends_the_meeting_date_to_the_model(monkeypatch):
+    # With a summary the model writes the note's date and heading — from this line.
+    pipe = backend.Pipeline(out_dir="/tmp/mr-test-out", diarize=False, language="ru")
+    pipe._meeting_day = "2026-12-07"
+    calls = install_fake_requests(monkeypatch, payload={"choices": [{"message": {"content": "СВОДКА"}}]})
+    pipe.summarize("транскрипт", "сделай сводку")
+    user = calls["json"]["messages"][1]["content"]
+    assert "Дата встречи: 2026-12-07" in user
+    assert "Сегодняшняя дата" not in user
+
+
+def test_note_without_summary_is_dated_by_the_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", do_summary=False)
+    note = (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8")
+    assert "date: 2026-12-07" in note and "# Встреча 07.12.2026" in note
+
+
+def test_retry_of_a_recording_keeps_the_stamp_its_first_attempt_took(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp-recorded.txt").write_text("2026-12-07-120005", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-07-120005.md"]
+
+
+def test_recording_time_wins_over_a_stamp_cached_by_an_older_version(monkeypatch, tmp_path):
+    # Attempts before v1.4.22 cached their processing time; a retry must not keep it.
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-07-120004.md"]
+    assert "date: 2026-12-07" in (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8")
+    assert (cache / "stamp-recorded.txt").read_text(encoding="utf-8") == "2026-12-07-120004"
+
+
+def test_an_older_attempts_unused_vault_audio_is_renamed_not_copied_again(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-08-093000.wav").write_bytes(b"old copy")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert not (out / "meeting-2026-12-08-093000.wav").exists()
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"old copy"
+
+
+def test_an_older_attempts_vault_audio_used_by_a_note_stays(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-08-093000.wav").write_bytes(b"old copy")
+    (out / "meeting-2026-12-08-093000.md").write_text("---\ntitle: x\n---\n", encoding="utf-8")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004", cache_dir=str(cache))
+    assert (out / "meeting-2026-12-08-093000.wav").read_bytes() == b"old copy"
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"x", "a fresh copy of this recording"
+
+
+def test_two_recordings_started_in_one_second_get_different_stamps(monkeypatch, tmp_path):
+    # The second would overwrite the first one's note, skip its own audio copy, and
+    # main.js would then delete its only recording folder.
+    out = tmp_path / "v"; out.mkdir()
+    (out / "meeting-2026-12-07-120004.md").write_text("first", encoding="utf-8")
+    (out / "meeting-2026-12-07-120004.wav").write_bytes(b"first audio")
+    _process_recording(monkeypatch, tmp_path, "2026-12-07-120004")
+    assert (out / "meeting-2026-12-07-120004.md").read_text(encoding="utf-8") == "first"
+    assert (out / "meeting-2026-12-07-120004.wav").read_bytes() == b"first audio"
+    assert (out / "meeting-2026-12-07-120005.md").exists()
+    assert (out / "meeting-2026-12-07-120005.wav").read_bytes() == b"x"
+
+
+def test_import_retry_keeps_its_cached_stamp(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"; cache.mkdir()
+    (cache / "stamp.txt").write_text("2026-12-08-093000", encoding="utf-8")
+    out, items = _process_recording(monkeypatch, tmp_path, None, cache_dir=str(cache))
+    assert [n.name for n in out.glob("*.md")] == ["meeting-2026-12-08-093000.md"]
+
+
+def test_process_ignores_a_malformed_recording_time(monkeypatch, tmp_path):
+    out, items = _process_recording(monkeypatch, tmp_path, "../../etc")
+    names = [n.name for n in out.glob("*.md")]
+    assert len(names) == 1 and re.match(r"^meeting-\d{4}-\d{2}-\d{2}-\d{6}\.md$", names[0])
+
+
+def test_cli_process_passes_recorded_at(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_process(self, audio_file, user_prompt, **kw):
+        seen.update(kw)
+    monkeypatch.setattr(backend.Pipeline, "process", fake_process)
+    src = tmp_path / "in.wav"; src.write_bytes(b"x")
+    prompt = tmp_path / "p.txt"; prompt.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["backend.py", "process", "--in", str(src), "--prompt-file", str(prompt),
+                                      "--out-dir", str(tmp_path / "v"), "--recorded-at", "2026-12-07-120004"])
+    capture(backend.main)
+    assert seen.get("recorded_at") == "2026-12-07-120004"
+
+
 def test_cmd_classify_valid_category(monkeypatch, tmp_path):
     note = tmp_path / "n.md"; note.write_text("проект лендинг к марту", encoding="utf-8")
     install_fake_requests(monkeypatch, payload={"choices": [{"message": {
@@ -1700,6 +1844,163 @@ def test_cmd_mix_ignores_empty_files(tmp_path):
     assert any(e["event"] == "mixed" and e["tracks"] == 1 for e in events)
 
 
+# ── mic track in parts (a WAV file holds at most 4 GiB of data) ──────────────
+# 2026-11-17 (18.7 h) and 2026-12-07 (6.7 h): mic.wav was 8 bytes, "RIFFRIFF". The mic
+# was buffered in RAM and written at stop; past 4 GiB Python's wave module fails on
+# the header's 32-bit size and leaves exactly those bytes.
+class _FakeMicStream:
+    """Stereo int16 chunks; both channels of chunk k hold the value k."""
+    def __init__(self, on_read):
+        self.reads = 0
+        self._on_read = on_read
+
+    def read(self, n, exception_on_overflow=False):
+        import numpy as np
+        self.reads += 1
+        data = np.full(n * 2, self.reads, dtype="<i2").tobytes()
+        self._on_read(self.reads)
+        return data
+
+    def stop_stream(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class _StdinStopWhen:
+    """sys.stdin stand-in for cmd_record's watcher thread: "stop" once `event` is set,
+    or plain EOF with eof=True (main.js gone)."""
+    def __init__(self, event, eof=False):
+        self.event = event
+        self.eof = eof
+
+    def __iter__(self):
+        self.event.wait(10)
+        if not self.eof:
+            yield "stop\n"
+
+
+def _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=False):
+    stream = _FakeMicStream(on_read)
+    pa = FakePyAudio([{"name": "Headset", "maxInputChannels": 2, "defaultSampleRate": 48000.0}])
+    pa.open = lambda **kw: stream
+    fake = types.ModuleType("pyaudio")
+    fake.PyAudio = lambda: pa
+    fake.paInt16 = 8
+    monkeypatch.setitem(sys.modules, "pyaudio", fake)
+    monkeypatch.setattr(sys, "stdin", _StdinStopWhen(event, eof))
+    mic = tmp_path / "mic.wav"
+    events = capture(backend.cmd_record, str(mic), None)
+    return mic, events
+
+
+def _read_wav_samples(path):
+    import wave as wavemod
+    import numpy as np
+    with wavemod.open(str(path), "rb") as w:
+        return w.getnchannels(), w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+
+
+def test_record_writes_the_mic_as_mono_wav_parts_under_the_size_limit(monkeypatch, tmp_path):
+    import time
+    import numpy as np
+    chunk_bytes = backend.CHUNK * 2  # one mono int16 chunk
+    monkeypatch.setattr(backend, "MIC_PART_BYTES", 10 * chunk_bytes, raising=False)
+    event = threading.Event()
+
+    def on_read(k):
+        if k == 25:
+            event.set()  # the stop lands within a read or two — the count below allows for it
+            time.sleep(0.05)
+
+    mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event)
+    parts = backend.wav_parts(mic)
+    samples = []
+    for p in parts:
+        channels, rate, s = _read_wav_samples(p)
+        assert (channels, rate) == (1, 48000)
+        assert s.nbytes <= 10 * chunk_bytes
+        samples.append(s)
+    chunks = sum(s.size for s in samples) // backend.CHUNK
+    assert chunks >= 25
+    assert len(parts) == -(-chunks // 10), "10 chunks per part"
+    assert len(parts) >= 3
+    expected = np.repeat(np.arange(1, chunks + 1, dtype="<i2"), backend.CHUNK)
+    assert np.array_equal(np.concatenate(samples), expected), "every chunk, in order, downmixed to mono"
+    assert any(e["event"] == "recorded" and e["file"] == str(mic) for e in events)
+
+
+def test_mic_part_size_stays_inside_the_wav_header_limit():
+    # The header stores data size + 36 in an unsigned 32-bit field.
+    assert backend.MIC_PART_BYTES + 36 <= 0xFFFFFFFF
+
+
+def test_a_mic_part_is_a_valid_wav_before_it_is_closed(tmp_path):
+    # A killed recorder never reaches close(): the header must already match the data.
+    w = backend.PartedWavWriter(str(tmp_path / "mic.wav"), 48000, 10 ** 9)
+    w.write(b"\x01\x00" * 4800)
+    w.write(b"\x02\x00" * 4800)
+    channels, rate, s = _read_wav_samples(tmp_path / "mic.wav")
+    assert (channels, rate, s.size) == (1, 48000, 9600)
+    w.close()
+
+
+def test_record_stops_when_main_js_is_gone(monkeypatch, tmp_path):
+    # stdin hits EOF when main.js crashes or is force-quit. Nobody can send "stop" any
+    # more: the recorder stops cleanly instead of dying on its next stdout write.
+    event = threading.Event()
+
+    def on_read(k):
+        if k == 3:
+            event.set()
+        if k == 400:
+            raise RuntimeError("still recording long after stdin closed")
+
+    mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=True)
+    channels, rate, s = _read_wav_samples(mic)
+    assert s.size >= 3 * backend.CHUNK
+    assert any(e["event"] == "recorded" for e in events)
+
+
+def test_cmd_mix_concatenates_the_mic_parts(tmp_path):
+    import wave as wavemod
+    mic, sysf, out = tmp_path / "mic.wav", tmp_path / "system.wav", tmp_path / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(tmp_path / "mic-2.wav", seconds=0.3)
+    make_wav(sysf, seconds=0.2)
+    events = capture(backend.cmd_mix, str(mic), str(sysf), str(out))
+    assert any(e["event"] == "mixed" and e["tracks"] == 2 for e in events)
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05, "both mic parts are in the mix"
+    assert not list(tmp_path.glob("*.txt")), "the ffmpeg part list is removed"
+
+
+def test_cmd_mix_concatenates_mic_parts_in_a_folder_with_a_space_and_an_apostrophe(tmp_path):
+    # The real folder is ~/Library/Application Support/meeting-recorder/recordings/….
+    import wave as wavemod
+    d = tmp_path / "Application Support" / "it's"
+    d.mkdir(parents=True)
+    mic, out = d / "mic.wav", d / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(d / "mic-2.wav", seconds=0.3)
+    events = capture(backend.cmd_mix, str(mic), None, str(out))
+    assert any(e["event"] == "mixed" for e in events), events
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05
+
+
+def test_cmd_mix_single_track_concatenates_the_mic_parts(tmp_path):
+    import wave as wavemod
+    mic, out = tmp_path / "mic.wav", tmp_path / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(tmp_path / "mic-2.wav", seconds=0.3)
+    events = capture(backend.cmd_mix, str(mic), None, str(out))
+    assert any(e["event"] == "mixed" and e["tracks"] == 1 for e in events)
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05
+
+
 # ── _read_mono_decimated (WAV bit-depth handling) ───────────────────────────
 def test_read_mono_decimated_8bit_wav_is_unsigned_and_centered(tmp_path):
     # PCM-8 is unsigned per the WAV spec (0..255, silence == 128), unlike
@@ -1927,6 +2228,36 @@ def test_detect_author_speaker_single_speaker_active_mic_returns_author(monkeypa
     assert winner == "Спикер 1"
 
 
+def test_detect_author_speaker_reads_the_mic_parts_after_the_first(monkeypatch, tmp_path, pipe):
+    monkeypatch.setattr(backend, "estimate_start_offset_ms", lambda m, s: (0, 0, 1.0))
+    import numpy as np
+    rate = 16000
+    quiet = np.zeros(4 * rate, dtype="<i2")
+    loud = (np.ones(4 * rate) * 5000).astype("<i2")
+    mic_path, sys_path = tmp_path / "mic.wav", tmp_path / "system.wav"
+    make_wav_from_samples(mic_path, quiet, rate, 1)
+    make_wav_from_samples(tmp_path / "mic-2.wav", loud, rate, 1)  # the author speaks after part 1
+    make_wav_from_samples(sys_path, np.concatenate([loud, loud]), rate, 1)
+    timeline = [(0.0, 4.0, "SPEAKER_00"), (4.0, 8.0, "SPEAKER_01")]
+    label_map = {"SPEAKER_00": "Спикер 1", "SPEAKER_01": "Спикер 2"}
+    winner = pipe.detect_author_speaker(str(mic_path), str(sys_path), None, timeline, label_map)
+    assert winner == "Спикер 2"
+
+
+def test_read_track_mono_reads_every_part_block_by_block(tmp_path):
+    import numpy as np
+    rate = 48000
+    make_wav_from_samples(tmp_path / "mic.wav", np.full(rate, 1000, dtype="<i2"), rate, 1)
+    stereo = np.full(2 * rate, 3000, dtype="<i2")  # 1 s of 2-channel audio
+    make_wav_from_samples(tmp_path / "mic-2.wav", stereo, rate, 2)
+    x = backend._read_track_mono(str(tmp_path / "mic.wav"), 16000, block_seconds=0.25)
+    assert abs(len(x) - 32000) <= 4
+    # Levels, not exact samples: each block is resampled on its own, which dents a few
+    # samples at every block edge — nothing for the per-segment RMS auto-«Я» computes.
+    assert abs(np.mean(x[1000:15000]) - 1000) < 10
+    assert abs(np.mean(x[17000:31000]) - 3000) < 30
+
+
 def test_detect_author_speaker_vad_collapse_picks_mic_dominant_speaker(monkeypatch, tmp_path, pipe):
     # no mix-time delay — isolates the _shift_chunks/_collect_chunks_np collapse logic
     monkeypatch.setattr(backend, "estimate_start_offset_ms", lambda m, s: (0, 0, 1.0))
@@ -2099,7 +2430,7 @@ def test_find_device_index_matches_substring(monkeypatch):
 def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
     captured = {}
 
-    def fake_process(self, audio, prompt, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None):
+    def fake_process(self, audio, prompt, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None, recorded_at=None):
         captured["prompt"] = prompt
 
     monkeypatch.setattr(backend.Pipeline, "process", fake_process)
@@ -2111,7 +2442,7 @@ def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
         diarize=False, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     assert "краткую структурированную сводку" in captured["prompt"]
 
@@ -2119,7 +2450,7 @@ def test_cmd_process_uses_default_prompt_when_file_blank(monkeypatch, tmp_path):
 def test_cmd_process_forwards_user_prompt(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr(backend.Pipeline, "process",
-                        lambda self, a, p, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None: captured.update(p=p))
+                        lambda self, a, p, keep_audio_in_obsidian=True, mic_file=None, system_file=None, origin=None, version=None, recorded_at=None: captured.update(p=p))
     pf = tmp_path / "p.txt"
     pf.write_text("МОЙ КАСТОМНЫЙ ПРОМПТ")
     args = types.SimpleNamespace(
@@ -2127,7 +2458,7 @@ def test_cmd_process_forwards_user_prompt(monkeypatch, tmp_path):
         diarize=True, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     assert captured["p"] == "МОЙ КАСТОМНЫЙ ПРОМПТ"
 
@@ -2167,7 +2498,7 @@ def _offline_seen(monkeypatch, tmp_path, *, diarize, preset=None, repos=(), part
         diarize=diarize, infile="x.wav", keep_audio=False, cache_dir=None,
         language="ru", glossary="", summarize=True, template="", db=None,
         mic=None, system=None, author_name="Автор", origin=None, fast_model="", main_model="",
-        glossary_usage_file=None, version=None)
+        glossary_usage_file=None, version=None, recorded_at=None)
     backend.cmd_process(args)
     return seen["offline"]
 

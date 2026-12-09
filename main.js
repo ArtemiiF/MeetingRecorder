@@ -1078,7 +1078,7 @@ const FILE_STABILITY_WAIT_MS = 300;
 
 // processing pipeline
 ipcMain.handle("process-audio", async (_e, opts) => {
-  const { audioFile, prompt, diarize, outDir, engine, hfToken, fresh, language, glossary, summarize, template, micFile, systemFile, authorName, origin, fastModel, mainModel, glossaryUsage, version } = opts;
+  const { audioFile, prompt, diarize, outDir, engine, hfToken, fresh, language, glossary, summarize, template, micFile, systemFile, authorName, origin, fastModel, mainModel, glossaryUsage, version, recordedAt } = opts;
   const busy = busyVerdict([
     [!!procProc, "Обработка уже идёт"],
     [!!modelDlProc, "Дождитесь окончания скачивания моделей"],
@@ -1156,6 +1156,9 @@ ipcMain.handle("process-audio", async (_e, opts) => {
   // default (None) preserves today's behaviour (same filename, overwrite-by-cached-
   // stamp) exactly.
   if (version) args.push("--version", String(version));
+  // A recording's local start time (YYYY-MM-DD-HHMMSS) names and dates its note;
+  // backend.py ignores anything that is not such a stamp. Imports never send it.
+  if (recordedAt) args.push("--recorded-at", String(recordedAt));
   // Fast model for mechanical LLM calls only (correct/title/suggest) — empty means
   // omit the flag entirely, backend.py's --fast-model default ("") preserves today's
   // behaviour (no "model" field sent, LM Studio uses whatever's loaded).
@@ -1191,10 +1194,11 @@ ipcMain.handle("process-audio", async (_e, opts) => {
       if (glossaryUsageFile) { try { fs.unlinkSync(glossaryUsageFile); } catch {} } /* best-effort, same as promptFile above */
       procProc = null;
       procCanceled = false;
-      // The note is saved once "done" arrived, whatever the exit code of the teardown.
+      // The note is saved once "done" arrived, whatever happens on the way out: a Stop
+      // pressed after done (the renderer keeps Stop until this exit) or a teardown crash.
       if (doneNote) dropProcessedPending(audioFile, doneAudio);
       // Fire-and-forget: resolves to the renderer above regardless; indexing runs after.
-      if (!canceled && code === 0 && doneNote) triggerAutoIndex(doneNote);
+      if (doneNote) triggerAutoIndex(doneNote);
     },
     extraEnv
   );
