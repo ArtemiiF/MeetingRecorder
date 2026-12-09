@@ -332,7 +332,7 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .rail-pending-line2 { flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .rail-pending-line2 .pending-play-btn { margin-left: auto; white-space: nowrap; flex: none; }
 /* A classic (non-overlay) scrollbar takes ~15 px of the rail: the badge gives way, not ▶. */
-.rail-pending-line2 .rail-rec-badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-pending-line2 .rail-rec-badge { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Rail is a rigid 280px column and the pending row's ▶-button became labeled in the T1
    redesign («▶ Обработать») — without an ellipsis the shared .queue-name's
    word-break:break-all (sized for the wide import queue on Запись) collapses the title

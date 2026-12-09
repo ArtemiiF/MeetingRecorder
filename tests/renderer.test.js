@@ -6994,7 +6994,7 @@ test("pending rail row: a running row has one line; a failed row has ▶ alone o
 });
 test("style.css: rail badges don't wrap into two lines; note-view header actions wrap instead of overflowing", () => {
   const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
-  const badge = css.match(/\.rail-rec-badge \{[^}]*\}/);
+  const badge = css.match(/^\.rail-rec-badge \{[^}]*\}/m); // the base rule, not a scoped override
   assert.ok(badge && /white-space: nowrap/.test(badge[0]), ".rail-rec-badge is nowrap");
   const actions = css.match(/\.note-actions \{[^}]*\}/);
   assert.ok(actions && /flex-wrap: wrap/.test(actions[0]), ".note-actions wraps");
