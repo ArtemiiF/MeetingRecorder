@@ -100,6 +100,11 @@ async function boot(apiOverrides = {}) {
 
 const tick = (window) => new Promise((r) => window.setTimeout(r, 10));
 
+// main.js sends process-closed when the backend process exits, which is always after
+// its done/error event. A run is over, and the next queued item starts, only then.
+const processExit = (handlers, code = 0) =>
+  handlers.process({ event: "process-closed", code, stderr: "", canceled: false });
+
 // ── stage colouring from stage_end status (the core "progress is honest" fix) ──
 test("stage_end: ok→done, fail→failed, skip→skip", async () => {
   const { window, $, handlers } = await boot();
@@ -162,6 +167,7 @@ test("processing shows Stop, hides Run; done shows Retry/Fresh (import mode)", a
   assert.equal($("stopBtn").style.display, "");      // Stop visible while running
   assert.equal($("runBtn").style.display, "none");   // Run hidden
   handlers.process({ event: "done", note: "/n.md", audio: "/tmp/a.wav", transcript: "t", summary: "s" });
+  processExit(handlers);
   await tick(window);
   assert.equal($("stopBtn").style.display, "none");  // Stop hidden after done
   assert.equal($("retryBtn").style.display, "");     // Retry shown
@@ -607,6 +613,7 @@ test("#processLatestBtn: a failed run of the newest recording leaves it the targ
   handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed1.wav", mic: null, system: null, tracks: 1 });
   $("processLatestBtn").click(); await tick(window);
   handlers.process({ event: "error", msg: "boom" });
+  processExit(handlers, 1);
   await tick(window);
   assert.equal($("processLatestBtn").disabled, false);
   assert.equal($("processLatestHint").classList.contains("hidden"), true);
@@ -4504,6 +4511,7 @@ test("batch import: item 2 starts only after item 1's done event (sequential, no
   let rows = $("importQueue").querySelectorAll(".queue-item");
   assert.ok(rows[0].classList.contains("queue-running"));
   handlers.process({ event: "done", note: "/n1.md", audio: "/tmp/a.wav", transcript: "t1", summary: "s1" });
+  processExit(handlers);
   await tick(window);
   assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"]);   // item 2 auto-started
   rows = $("importQueue").querySelectorAll(".queue-item");
@@ -4521,6 +4529,7 @@ test("batch import: per-item failure logs and continues to the next item", async
   $("pickBtn").click(); await tick(window);
   $("runBtn").click(); await tick(window);
   handlers.process({ event: "error", msg: "boom" });
+  processExit(handlers, 1);
   await tick(window);
   assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"]);   // continued despite failure
   const rows = $("importQueue").querySelectorAll(".queue-item");
@@ -4556,10 +4565,13 @@ test("batch import: retrying a failed middle element after the batch finishes re
   $("pickBtn").click(); await tick(window);
   $("runBtn").click(); await tick(window); // item 1 (a) running
   handlers.process({ event: "done", note: "/n1.md", audio: "/tmp/a.wav", transcript: "t1", summary: "s1" });
+  processExit(handlers);
   await tick(window); // item 2 (b) auto-started
   handlers.process({ event: "error", msg: "boom" });
+  processExit(handlers, 1);
   await tick(window); // item 2 (b) failed, item 3 (c) auto-started
   handlers.process({ event: "done", note: "/n3.md", audio: "/tmp/c.wav", transcript: "t3", summary: "s3" });
+  processExit(handlers);
   await tick(window); // batch finished: a=done, b=failed, c=done
 
   assert.deepEqual(calls.map((c) => c.file), ["/tmp/a.wav", "/tmp/b.wav", "/tmp/c.wav"]);
@@ -4580,6 +4592,7 @@ test("batch import: retrying a failed middle element after the batch finishes re
   assert.ok(rows[1].classList.contains("queue-running"), "retried row goes back to running while in flight");
 
   handlers.process({ event: "done", note: "/n2.md", audio: "/tmp/b.wav", transcript: "t2", summary: "s2" });
+  processExit(handlers);
   await tick(window);
   assert.deepEqual(calls.map((c) => c.file), ["/tmp/a.wav", "/tmp/b.wav", "/tmp/c.wav", "/tmp/b.wav"],
     "completing the retry must not cascade into item 3, which already has a terminal status");
@@ -4598,6 +4611,7 @@ test("batch import: per-row retry is blocked while another item in the batch is 
   $("pickBtn").click(); await tick(window);
   $("runBtn").click(); await tick(window); // item 1 (a) running
   handlers.process({ event: "error", msg: "boom" });
+  processExit(handlers, 1);
   await tick(window); // item 1 (a) failed, item 2 (b) auto-started — still processing
 
   assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"]);
@@ -4663,6 +4677,7 @@ test("stage_end cached flag lands on #histStage-<key> during a История re
   handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/tmp/mixed.wav", mic: "/tmp/m.wav", system: null, tracks: 1 });
   $("historyList").querySelector(".pending-play-btn").click(); await tick(window);
   handlers.process({ event: "done", note: "/n1.md", audio: "/a1.wav", transcript: "t", summary: "s" });
+  processExit(handlers);
   await tick(window);
   assert.ok($("stage-transcribe"), "sanity: a prior Запись-tab run left its stage pill in the DOM");
   assert.ok(!$("stage-transcribe").classList.contains("cached"));
@@ -5259,13 +5274,177 @@ test("pending recordings: «Обработать все» processes rows sequent
   assert.deepEqual(calls, ["/rec/r1/mixed.wav"], "batch starts with the first pending row");
 
   handlers.process({ event: "done", note: "/n1.md", audio: "/rec/r1/mixed.wav", transcript: "t1", summary: "s1" });
+  processExit(handlers);
   await tick(window);
   assert.deepEqual(calls, ["/rec/r1/mixed.wav", "/rec/r2/mixed.wav"], "batch auto-advances to the next pending row");
 
   handlers.process({ event: "done", note: "/n2.md", audio: "/rec/r2/mixed.wav", transcript: "t2", summary: "s2" });
+  processExit(handlers);
   await tick(window);
   assert.equal($("historyList").querySelectorAll(".queue-item").length, 0);
   assert.ok(allBtn.classList.contains("hidden"), "nothing left to process — bulk button hides");
+});
+
+// main.js keeps procProc from spawn until the backend process exits, and the backend
+// sends done/error BEFORE it exits. This stub answers like main.js: busy from a
+// successful processAudio until process-closed. exit() clears the slot first, as
+// main.js's onClose does in the same tick it sends process-closed.
+function mainProcSlot(calls) {
+  let alive = false;
+  return {
+    processAudio: async (opts) => {
+      calls.push(opts.audioFile);
+      if (alive) return { ok: false, error: "Обработка уже идёт" };
+      alive = true;
+      return { ok: true };
+    },
+    exit(handlers, code = 0, canceled = false) {
+      alive = false;
+      handlers.process({ event: "process-closed", code, stderr: "", canceled });
+    },
+  };
+}
+
+test("«Обработать все»: the next recording starts after the backend process exits, not on its done event", async () => {
+  const calls = [];
+  const main = mainProcSlot(calls);
+  const { window, $, handlers } = await boot({ processAudio: main.processAudio });
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/rec/r1/mixed.wav", mic: null, system: null, tracks: 1 });
+  handlers.record({ event: "recorded", id: "r2", name: "Запись 2", file: "/rec/r2/mixed.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  $("pendingProcessAll").click(); await tick(window);
+
+  handlers.process({ event: "done", note: "/n1.md", audio: "/v/r1.wav", transcript: "t1", summary: "s1" });
+  await tick(window);
+  assert.deepEqual(calls, ["/rec/r1/mixed.wav"], "r2 must wait — main.js still holds r1's process");
+  assert.equal($("stopBtn").style.display, "", "the run is not over until its process exits");
+  const r2 = [...$("historyList").querySelectorAll(".queue-item")].find((r) => r.textContent.includes("Запись 2"));
+  assert.ok(r2.className.includes("queue-pending"), `r2 must still wait, not fail — className=${r2.className}`);
+
+  main.exit(handlers); await tick(window);
+  assert.deepEqual(calls, ["/rec/r1/mixed.wav", "/rec/r2/mixed.wav"], "r2 starts once r1's process is gone");
+
+  handlers.process({ event: "done", note: "/n2.md", audio: "/v/r2.wav", transcript: "t2", summary: "s2" });
+  main.exit(handlers); await tick(window);
+  assert.equal($("historyList").querySelectorAll(".queue-item").length, 0, "both recordings processed");
+});
+
+test("«Обработать все»: after a backend error the next recording also waits for the process exit", async () => {
+  const calls = [];
+  const main = mainProcSlot(calls);
+  const { window, $, handlers } = await boot({ processAudio: main.processAudio });
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/rec/r1/mixed.wav", mic: null, system: null, tracks: 1 });
+  handlers.record({ event: "recorded", id: "r2", name: "Запись 2", file: "/rec/r2/mixed.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  $("pendingProcessAll").click(); await tick(window);
+
+  handlers.process({ event: "error", msg: "LM Studio не отвечает" });
+  await tick(window);
+  assert.deepEqual(calls, ["/rec/r1/mixed.wav"], "r2 must wait for r1's process to exit");
+
+  main.exit(handlers, 1); await tick(window);
+  assert.deepEqual(calls, ["/rec/r1/mixed.wav", "/rec/r2/mixed.wav"]);
+  const rows = [...$("historyList").querySelectorAll(".queue-item")];
+  assert.ok(rows.find((r) => r.textContent.includes("Запись 1")).className.includes("queue-failed"));
+  assert.ok(rows.find((r) => r.textContent.includes("Запись 2")).className.includes("queue-running"));
+});
+
+test("batch import: the next file starts after the backend process exits, not on its done event", async () => {
+  const calls = [];
+  const main = mainProcSlot(calls);
+  const { window, $, handlers } = await boot({
+    pickAudio: async () => ["/tmp/a.wav", "/tmp/b.wav"],
+    processAudio: main.processAudio,
+  });
+  goImportTab(window);
+  $("pickBtn").click(); await tick(window);
+  $("runBtn").click(); await tick(window);
+
+  handlers.process({ event: "done", note: "/n1.md", audio: "/tmp/a.wav", transcript: "t1", summary: "s1" });
+  await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav"], "b must wait — main.js still holds a's process");
+  let rows = $("importQueue").querySelectorAll(".queue-item");
+  assert.ok(rows[0].classList.contains("queue-done"), "a's note is saved — it shows done right away");
+  assert.ok(rows[1].classList.contains("queue-queued"), `b must stay queued — className=${rows[1].className}`);
+
+  main.exit(handlers); await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"]);
+  rows = $("importQueue").querySelectorAll(".queue-item");
+  assert.ok(rows[1].classList.contains("queue-running"));
+
+  handlers.process({ event: "done", note: "/n2.md", audio: "/tmp/b.wav", transcript: "t2", summary: "s2" });
+  main.exit(handlers); await tick(window);
+  rows = $("importQueue").querySelectorAll(".queue-item");
+  assert.ok(rows[1].classList.contains("queue-done"));
+  assert.equal($("retryBtn").style.display, "", "the batch is over — Retry is back");
+});
+
+test("batch import: a file main.js refuses before spawning is marked failed and the batch goes on", async () => {
+  const calls = [];
+  const { window, $, handlers } = await boot({
+    pickAudio: async () => ["/tmp/a.wav", "/tmp/b.wav"],
+    processAudio: async (opts) => {
+      calls.push(opts.audioFile);
+      if (opts.audioFile === "/tmp/a.wav") return { ok: false, error: "Файл ещё дописывается — подождите и повторите" };
+      return { ok: true };
+    },
+  });
+  goImportTab(window);
+  $("pickBtn").click(); await tick(window);
+  $("runBtn").click(); await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"]);
+  const rows = $("importQueue").querySelectorAll(".queue-item");
+  assert.ok(rows[0].classList.contains("queue-failed"), `a must not stay "running" — className=${rows[0].className}`);
+  assert.ok(rows[1].classList.contains("queue-running"));
+  handlers.process({ event: "done", note: "/n2.md", audio: "/tmp/b.wav", transcript: "t2", summary: "s2" });
+  handlers.process({ event: "process-closed", code: 0, stderr: "", canceled: false });
+  await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav", "/tmp/b.wav"], "a is not retried within the same batch");
+});
+
+test("batch import: Stop after a file's done event keeps that file done and halts the batch", async () => {
+  const calls = [];
+  const main = mainProcSlot(calls);
+  const { window, $, handlers } = await boot({
+    pickAudio: async () => ["/tmp/a.wav", "/tmp/b.wav"],
+    processAudio: main.processAudio,
+  });
+  goImportTab(window);
+  $("pickBtn").click(); await tick(window);
+  $("runBtn").click(); await tick(window);
+  handlers.process({ event: "done", note: "/n1.md", audio: "/tmp/a.wav", transcript: "t1", summary: "s1" });
+  await tick(window);
+  $("stopBtn").click(); await tick(window);
+  main.exit(handlers, null, true); await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav"], "Stop halts the batch");
+  const rows = $("importQueue").querySelectorAll(".queue-item");
+  assert.ok(rows[0].classList.contains("queue-done"), `a's note was saved before Stop — className=${rows[0].className}`);
+  assert.ok(rows[1].classList.contains("queue-queued"));
+  assert.ok(!$("logs").textContent.includes("Остановлено"), "nothing was stopped mid-work");
+});
+
+test("a recording processed from the История rail never changes the status of an import-queue file", async () => {
+  const calls = [];
+  const main = mainProcSlot(calls);
+  const { window, $, handlers } = await boot({
+    pickAudio: async () => ["/tmp/a.wav"],
+    processAudio: main.processAudio,
+  });
+  goImportTab(window);
+  $("pickBtn").click(); await tick(window);
+  $("runBtn").click(); await tick(window);
+  handlers.process({ event: "error", msg: "boom" });
+  main.exit(handlers, 1); await tick(window);
+  assert.ok($("importQueue").querySelector(".queue-item").classList.contains("queue-failed"));
+
+  handlers.record({ event: "recorded", id: "r1", name: "Запись 1", file: "/rec/r1/mixed.wav", mic: null, system: null, tracks: 1 });
+  await tick(window);
+  $("historyList").querySelector(".pending-play-btn").click(); await tick(window);
+  handlers.process({ event: "done", note: "/n1.md", audio: "/v/r1.wav", transcript: "t1", summary: "s1" });
+  main.exit(handlers); await tick(window);
+  assert.deepEqual(calls, ["/tmp/a.wav", "/rec/r1/mixed.wav"]);
+  const item = $("importQueue").querySelector(".queue-item");
+  assert.ok(item.classList.contains("queue-failed"), `the import file keeps its own outcome — className=${item.className}`);
 });
 
 test("pending recordings: delete (✕) removes the row and calls removePendingRecording(id) without processing it", async () => {
