@@ -268,14 +268,13 @@ def cmd_record(out_path, device_index):
     def stdin_watcher():
         for line in sys.stdin:
             if line.strip().lower() == "stop":
-                stop_flag["stop"] = True
                 break
+        # "stop", or EOF: main.js is gone (crash, force quit) — nobody will ever send
+        # "stop", and the parts would grow on disk without end.
+        stop_flag["stop"] = True
 
     watcher = threading.Thread(target=stdin_watcher, daemon=True)
     watcher.start()
-    # main.js sends SIGTERM to a recorder that hangs on stop or outlives the app:
-    # finish the current chunk and close the file instead of dying mid-write.
-    prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: stop_flag.update(stop=True))
 
     try:
         import audioop
@@ -308,7 +307,6 @@ def cmd_record(out_path, device_index):
         stream.close()
         pa.terminate()
         writer.close()
-        signal.signal(signal.SIGTERM, prev_sigterm)
 
     if not writer.parts:
         emit("error", msg="Нет записанных данных")
@@ -871,8 +869,8 @@ class Pipeline:
             import numpy as np
             mic_pad = int(round(mic_delay_ms * 16000 / 1000))
             sys_pad = int(round(sys_delay_ms * 16000 / 1000))
-            mic_collapsed = np.concatenate([np.zeros(mic_pad), mic_raw]) if mic_pad else mic_raw
-            sys_collapsed = np.concatenate([np.zeros(sys_pad), sys_raw]) if sys_pad else sys_raw
+            mic_collapsed = np.concatenate([np.zeros(mic_pad, mic_raw.dtype), mic_raw]) if mic_pad else mic_raw
+            sys_collapsed = np.concatenate([np.zeros(sys_pad, sys_raw.dtype), sys_raw]) if sys_pad else sys_raw
 
         scores = compute_speaker_dominance(timeline, mic_collapsed, sys_collapsed, rate=16000)
         for label, s in scores.items():
@@ -1580,8 +1578,9 @@ def _read_mono_decimated(path, max_seconds, target_rate):
 def _read_track_mono(path, target_rate, block_seconds=300):
     """A whole track — every part of it, see wav_parts — as mono float32 at
     `target_rate`, read block by block. A multi-hour mic track (2026-12-07: 6.7 h) never
-    sits in memory at its native rate or as float64; reading it whole used to take
-    tens of GB."""
+    sits in memory at its native rate or as float64 (reading it whole used to take tens
+    of GB); the result is 64 KB per second of audio, twice that for a moment while the
+    blocks are joined."""
     import numpy as np
     blocks = []
     for part in wav_parts(path):

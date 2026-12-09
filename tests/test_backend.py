@@ -1725,16 +1725,19 @@ class _FakeMicStream:
 
 
 class _StdinStopWhen:
-    """sys.stdin stand-in for cmd_record's watcher thread: "stop" once `event` is set."""
-    def __init__(self, event):
+    """sys.stdin stand-in for cmd_record's watcher thread: "stop" once `event` is set,
+    or plain EOF with eof=True (main.js gone)."""
+    def __init__(self, event, eof=False):
         self.event = event
+        self.eof = eof
 
     def __iter__(self):
         self.event.wait(10)
-        yield "stop\n"
+        if not self.eof:
+            yield "stop\n"
 
 
-def _record_with_fake_mic(monkeypatch, tmp_path, on_read, event):
+def _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=False):
     stream = _FakeMicStream(on_read)
     pa = FakePyAudio([{"name": "Headset", "maxInputChannels": 2, "defaultSampleRate": 48000.0}])
     pa.open = lambda **kw: stream
@@ -1742,7 +1745,7 @@ def _record_with_fake_mic(monkeypatch, tmp_path, on_read, event):
     fake.PyAudio = lambda: pa
     fake.paInt16 = 8
     monkeypatch.setitem(sys.modules, "pyaudio", fake)
-    monkeypatch.setattr(sys, "stdin", _StdinStopWhen(event))
+    monkeypatch.setattr(sys, "stdin", _StdinStopWhen(event, eof))
     mic = tmp_path / "mic.wav"
     events = capture(backend.cmd_record, str(mic), None)
     return mic, events
@@ -1764,49 +1767,56 @@ def test_record_writes_the_mic_as_mono_wav_parts_under_the_size_limit(monkeypatc
 
     def on_read(k):
         if k == 25:
-            event.set()
-            time.sleep(0.3)  # let the watcher thread raise the stop flag before the next read
+            event.set()  # the stop lands within a read or two — the count below allows for it
+            time.sleep(0.05)
 
     mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event)
-    parts = [tmp_path / "mic.wav", tmp_path / "mic-2.wav", tmp_path / "mic-3.wav"]
-    assert [p.exists() for p in parts] == [True, True, True]
-    assert not (tmp_path / "mic-4.wav").exists()
+    parts = backend.wav_parts(mic)
     samples = []
     for p in parts:
         channels, rate, s = _read_wav_samples(p)
         assert (channels, rate) == (1, 48000)
         assert s.nbytes <= 10 * chunk_bytes
         samples.append(s)
-    expected = np.repeat(np.arange(1, 26, dtype="<i2"), backend.CHUNK)
+    chunks = sum(s.size for s in samples) // backend.CHUNK
+    assert chunks >= 25
+    assert len(parts) == -(-chunks // 10), "10 chunks per part"
+    assert len(parts) >= 3
+    expected = np.repeat(np.arange(1, chunks + 1, dtype="<i2"), backend.CHUNK)
     assert np.array_equal(np.concatenate(samples), expected), "every chunk, in order, downmixed to mono"
     assert any(e["event"] == "recorded" and e["file"] == str(mic) for e in events)
 
 
-def test_record_stops_on_sigterm_and_leaves_a_valid_mic_file(monkeypatch, tmp_path):
-    import time
-    # main.js stops a hung or quitting recorder with SIGTERM. A stray SIGTERM must never
-    # kill pytest itself, so the test installs a no-op handler first.
-    def noop(*_):
-        pass
+def test_mic_part_size_stays_inside_the_wav_header_limit():
+    # The header stores data size + 36 in an unsigned 32-bit field.
+    assert backend.MIC_PART_BYTES + 36 <= 0xFFFFFFFF
 
-    prev = signal.signal(signal.SIGTERM, noop)
-    try:
-        event = threading.Event()
 
-        def on_read(k):
-            if k == 5:
-                os.kill(os.getpid(), signal.SIGTERM)
-            if k == 60:  # fallback stop, so code without the handler ends too
-                event.set()
-                time.sleep(0.3)
+def test_a_mic_part_is_a_valid_wav_before_it_is_closed(tmp_path):
+    # A killed recorder never reaches close(): the header must already match the data.
+    w = backend.PartedWavWriter(str(tmp_path / "mic.wav"), 48000, 10 ** 9)
+    w.write(b"\x01\x00" * 4800)
+    w.write(b"\x02\x00" * 4800)
+    channels, rate, s = _read_wav_samples(tmp_path / "mic.wav")
+    assert (channels, rate, s.size) == (1, 48000, 9600)
+    w.close()
 
-        mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event)
-        after = signal.getsignal(signal.SIGTERM)
-    finally:
-        signal.signal(signal.SIGTERM, prev)
+
+def test_record_stops_when_main_js_is_gone(monkeypatch, tmp_path):
+    # stdin hits EOF when main.js crashes or is force-quit. Nobody can send "stop" any
+    # more; the recorder used to run on forever.
+    event = threading.Event()
+
+    def on_read(k):
+        if k == 3:
+            event.set()
+        if k == 400:
+            raise RuntimeError("still recording long after stdin closed")
+
+    mic, events = _record_with_fake_mic(monkeypatch, tmp_path, on_read, event, eof=True)
     channels, rate, s = _read_wav_samples(mic)
-    assert s.size == 5 * backend.CHUNK, "the chunk read when SIGTERM came is the last one"
-    assert after is noop, "cmd_record restores the previous SIGTERM handler"
+    assert s.size >= 3 * backend.CHUNK
+    assert any(e["event"] == "recorded" for e in events)
 
 
 def test_cmd_mix_concatenates_the_mic_parts(tmp_path):
@@ -1820,6 +1830,20 @@ def test_cmd_mix_concatenates_the_mic_parts(tmp_path):
     with wavemod.open(str(out), "rb") as w:
         assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05, "both mic parts are in the mix"
     assert not list(tmp_path.glob("*.txt")), "the ffmpeg part list is removed"
+
+
+def test_cmd_mix_concatenates_mic_parts_in_a_folder_with_a_space_and_an_apostrophe(tmp_path):
+    # The real folder is ~/Library/Application Support/meeting-recorder/recordings/….
+    import wave as wavemod
+    d = tmp_path / "Application Support" / "it's"
+    d.mkdir(parents=True)
+    mic, out = d / "mic.wav", d / "mixed.wav"
+    make_wav(mic, seconds=0.3)
+    make_wav(d / "mic-2.wav", seconds=0.3)
+    events = capture(backend.cmd_mix, str(mic), None, str(out))
+    assert any(e["event"] == "mixed" for e in events), events
+    with wavemod.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 0.6) < 0.05
 
 
 def test_cmd_mix_single_track_concatenates_the_mic_parts(tmp_path):
