@@ -807,15 +807,29 @@ ipcMain.handle("start-recording", async (_e, opts) => {
   const micArgs = ["record", "--out", session.micPath];
   if (micDevice !== null && micDevice !== undefined && micDevice !== "")
     micArgs.push("--device", String(micDevice));
+  const sess = session;
+  sess.startedAt = Date.now();
   recordProc = runBackend(
     micArgs,
     (ev) => {
-      if (ev.event === EVENTS.RECORDED) session.micRecorded = true;
-      if (ev.event === EVENTS.ERROR) session.micErrored = true;
+      if (ev.event === EVENTS.RECORDED) sess.micRecorded = true;
+      if (ev.event === EVENTS.ERROR) {
+        // The mic failed (busy, no permission, unplugged) — not the recording: system
+        // audio records on, so the renderer keeps the recording UI and Stop. As
+        // "error" it flipped the UI to "not recording" while AudioTee kept writing.
+        sess.micErrored = true;
+        send("record-event", { event: "mic-error", msg: ev.msg });
+        return;
+      }
       send("record-event", ev); // forwards elapsed/log → timer + logs
     },
     (code, stderr) => {
       if (code !== 0 && stderr) send("record-event", { event: "log", msg: "[mic] " + stderr.slice(-300) });
+      // A mic process that dies on its own mid-recording (not stopped) is a mic failure too.
+      if (code !== 0 && !sess.micErrored && !sess.stopping) {
+        sess.micErrored = true;
+        send("record-event", { event: "mic-error", msg: `процесс микрофона завершился (код ${code})` });
+      }
       recordProc = null;
     }
   );
@@ -834,6 +848,7 @@ ipcMain.handle("start-recording", async (_e, opts) => {
     }
     tee = new AudioTee({ sampleRate: SYS_SAMPLE_RATE, chunkDurationMs: 200, binaryPath: AUDIOTEE_BIN });
     let sysWriteFailed = false;
+    let sysTick = -1;
     tee.on("data", (chunk) => {
       try { sysWav.write(chunk.data); }
       catch (e) {
@@ -843,6 +858,14 @@ ipcMain.handle("start-recording", async (_e, opts) => {
         }
       }
       send("record-event", { event: "level", source: "system", level: rmsLevel(chunk.data) });
+      // The mic process drives the timer; once the mic is down, system audio does.
+      if (sess.micErrored) {
+        const s = Math.floor((Date.now() - sess.startedAt) / 1000);
+        if (s !== sysTick) {
+          sysTick = s;
+          send("record-event", { event: "elapsed", seconds: s });
+        }
+      }
     });
     tee.on("error", (err) => {
       console.error("[audiotee] error:", err);
@@ -870,6 +893,7 @@ ipcMain.handle("start-recording", async (_e, opts) => {
 // recording: stop both tracks, then mix → mixed.wav
 ipcMain.handle("stop-recording", async () => {
   if (!recordProc && !tee) return { ok: false, error: "Запись не идёт" };
+  if (session) session.stopping = true; // the mic's exit from here on is the stop, not a failure
 
   // 1. stop system audio + finalize system.wav
   if (tee) {

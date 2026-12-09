@@ -1676,6 +1676,7 @@ async function toggleRecording() {
     // (`if (recordProc || tee) return`) still blocks two SIMULTANEOUS recordings.
     const micDevice = $("micDevice").value;
     setSysStatus("🔊 Системный звук: запуск…", "");
+    $("micStatus").classList.add("hidden"); // the previous recording's mic warning
     const res = await window.api.startRecording({ micDevice });
     if (!res.ok) { alert(res.error); return; }
     // The button's target is now the recording being made — if its mix fails, the
@@ -1743,6 +1744,15 @@ window.api.onRecordEvent((ev) => {
   } else if (ev.event === "system-audio-error") {
     setSysStatus("🔊 Системный звук недоступен — пишу только микрофон. " + SYS_HELP, "warn");
     appendLog("⚠️ system audio: " + ev.msg);
+  } else if (ev.event === "mic-error") {
+    // The mic is down; system audio records on and Stop stays available (main.js).
+    const el = $("micStatus");
+    el.textContent = state.recording
+      ? "🎙 Микрофон недоступен — пишу только системный звук. " + ev.msg
+      : "🎙 Микрофон: " + ev.msg;
+    el.classList.remove("hidden");
+    $("vuMic").style.width = "0%";
+    appendLog("⚠️ mic: " + ev.msg);
   } else if (ev.event === "disk-warning") {
     setSysStatus(ev.msg, "warn");
     appendLog(ev.msg);
@@ -1784,7 +1794,8 @@ window.api.onRecordEvent((ev) => {
     $("recBtn").classList.remove("recording");
     $("timer").classList.remove("live");
     // Fail-safe: this "error" is the mix backend's failure path (main.js's
-    // runBackend error branch on the post-stop mix, never a mid-recording event) —
+    // runBackend error branch on the post-stop mix; a mic failure mid-recording
+    // arrives as "mic-error" instead) —
     // a mix that never lands as "recorded" must not wedge #processLatestBtn
     // disabled forever.
     awaitingRecorded = false;

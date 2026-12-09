@@ -4716,6 +4716,55 @@ test("recording is allowed while a batch import is running (0a79d98 gate reverte
 });
 
 // ── recording indicator (sidebar rec-status block, visible from any tab) ────
+// The mic can fail while system audio records on (device busy, no permission, unplugged).
+// main.js used to forward that as "error", which flipped the UI to "not recording" while
+// AudioTee kept writing system.wav: Stop was gone and a new start got «Запись уже идёт».
+test("a mic failure keeps the recording going on system audio, with Stop available", async () => {
+  let starts = 0, stops = 0;
+  const { window, $, handlers } = await boot({
+    startRecording: async () => { starts++; return { ok: true }; },
+    stopRecording: async () => { stops++; return { ok: true }; },
+  });
+  $("recBtn").click(); await tick(window);
+  handlers.record({ event: "mic-error", msg: "Не удалось открыть аудиопоток: device busy" });
+  await tick(window);
+  assert.equal($("recBtn").textContent, "■ Остановить");
+  assert.ok(!$("recIndicator").classList.contains("hidden"), "still recording");
+  assert.ok(!$("micStatus").classList.contains("hidden"));
+  assert.match($("micStatus").textContent, /Микрофон недоступен — пишу только системный звук/);
+  assert.match($("micStatus").textContent, /device busy/);
+  $("recBtn").click(); await tick(window);
+  assert.deepEqual([starts, stops], [1, 1], "the click stops the recording, it does not start another");
+  assert.ok(!$("micStatus").classList.contains("hidden"), "the warning stays after stop — this recording has no mic");
+});
+
+test("the mic warning clears when the next recording starts", async () => {
+  const { window, $, handlers } = await boot();
+  $("recBtn").click(); await tick(window);
+  handlers.record({ event: "mic-error", msg: "boom" });
+  $("recBtn").click(); await tick(window);
+  $("recBtn").click(); await tick(window);
+  assert.ok($("micStatus").classList.contains("hidden"));
+});
+
+test("main.js: a mic failure goes to the renderer as mic-error, never as the recording's error", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const start = mainSrc.match(/ipcMain\.handle\("start-recording"[\s\S]*?\n\}\);/)[0];
+  const micSpawn = start.slice(start.indexOf("recordProc = runBackend("), start.indexOf("// system audio track"));
+  assert.match(micSpawn, /if \(ev\.event === EVENTS\.ERROR\) \{[^}]*send\("record-event", \{ event: "mic-error", msg: ev\.msg \}\);\s*return;/);
+  assert.match(micSpawn, /if \(code !== 0 && !sess\.micErrored && !sess\.stopping\) \{[^}]*event: "mic-error"/,
+    "a mic process that dies on its own mid-recording is a mic failure too");
+  const stop = mainSrc.match(/ipcMain\.handle\("stop-recording"[\s\S]*?\n\}\);/)[0];
+  assert.match(stop, /if \(session\) session\.stopping = true;/);
+});
+
+test("main.js: once the mic is down, system audio drives the recording timer", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const start = mainSrc.match(/ipcMain\.handle\("start-recording"[\s\S]*?\n\}\);/)[0];
+  const onData = start.slice(start.indexOf('tee.on("data"'), start.indexOf('tee.on("error"'));
+  assert.match(onData, /if \(sess\.micErrored\) \{[\s\S]*send\("record-event", \{ event: "elapsed", seconds: s \}\);/);
+});
+
 test("recording indicator appears on start, disappears on stop, and survives tab switches", async () => {
   const { window, $ } = await boot();
   assert.ok($("recIndicator").classList.contains("hidden"));
