@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, ipcMain, dialog, safeStorage, systemPreferences,
-  Menu, Tray, nativeImage,
+  Menu, Tray, nativeImage, nativeTheme,
 } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
@@ -253,13 +253,22 @@ function runBackend(args, onEvent, onClose, extraEnv = {}) {
 }
 
 function createWindow() {
+  // The UI is dark-only. Under a light system appearance the window material
+  // (vibrancy) would be light and the light text on it unreadable.
+  nativeTheme.themeSource = "dark";
   mainWindow = new BrowserWindow({
     width: 1040,
     height: 820,
     minWidth: 760,
     minHeight: 600,
     title: "Meeting Recorder",
-    backgroundColor: "#111418",
+    // Liquid Glass: the blurred desktop shows through the window, the window
+    // buttons sit on the sidebar (style.css leaves room and drag regions for them).
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 22, y: 22 },
+    vibrancy: "under-window",
+    visualEffectState: "active",
+    backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(APP_DIR, "preload.js"),
       contextIsolation: true,
