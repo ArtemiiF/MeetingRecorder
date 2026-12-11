@@ -364,6 +364,30 @@ def test_summarize_success_returns_content(monkeypatch, pipe):
     assert "транскрипт" in user_msg
 
 
+def test_lmstudio_post_adds_idle_ttl_and_keeps_caller_payload(monkeypatch):
+    calls = install_fake_requests(monkeypatch, payload={})
+    body = {"model": "m", "messages": []}
+    backend.lmstudio_post("http://localhost:1234/v1/chat/completions", json=body, timeout=7)
+    assert calls["json"] == {"model": "m", "messages": [], "ttl": 300}
+    assert calls["timeout"] == 7
+    assert body == {"model": "m", "messages": []}
+
+
+def test_every_lmstudio_post_goes_through_ttl_helper():
+    src = Path(backend.__file__).read_text(encoding="utf-8")
+    assert src.count("requests.post(") == 1
+
+
+def test_summary_and_embedding_requests_carry_idle_ttl(monkeypatch, pipe):
+    calls = install_fake_requests(monkeypatch, payload={"choices": [{"message": {"content": "S"}}]})
+    assert pipe.summarize("t", "p") == "S"
+    assert calls["json"]["ttl"] == 300
+    calls = install_fake_requests(monkeypatch, payload={"data": [{"embedding": [0.5]}]})
+    assert backend._rag_embed(["a"], "http://localhost:1234", "e") is not None
+    assert calls["url"].endswith("/v1/embeddings")
+    assert calls["json"]["ttl"] == 300
+
+
 def test_summarize_empty_content_returns_none_not_reasoning(monkeypatch, pipe):
     # reasoning_content is NEVER used as the summary body (per backend.py:507-508 comment).
     # When only reasoning_content is present (content absent/empty), summarize must return None.
