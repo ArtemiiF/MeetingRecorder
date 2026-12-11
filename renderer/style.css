@@ -557,7 +557,10 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
    rows) centers itself with a 20px bottom margin, meant for sitting alone between cards;
    nested here as one flex item among others it would sit visually offset from
    #processLatestBtn/#timer. Neutralized only in this context. */
-.record-action-bar .run-row { margin: 0; justify-content: flex-start; }
+.record-action-bar .run-row { margin: 0; justify-content: flex-start; flex-wrap: wrap; }
+/* in the 420px left column ▶ Обработать + ↻ Повторить + Заново don't fit one line with
+   the capsule paddings: whole buttons wrap, never the words inside them */
+.record-action-bar .btn { white-space: nowrap; }
 /* Own row under the button + timer, so the timer never jumps when the hint appears. */
 .process-latest-hint { color: var(--muted); font-size: 12px; flex-basis: 100%; order: 1; }
 /* Hidden together with its button (import tab, История reprocess hide the button only). */

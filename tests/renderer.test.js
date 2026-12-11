@@ -7522,3 +7522,14 @@ test("style.css: hovering the record button while it records keeps the recording
   assert.ok(hovers.length > 0, "a .btn.primary hover rule exists");
   for (const sel of hovers) assert.match(sel, /:not\(\.recording\)/, sel);
 });
+
+// The record action bar sits in the 420px left column; with the capsule paddings
+// ▶ Обработать + ↻ Повторить + Заново don't fit one line. Whole buttons must wrap —
+// not the words inside a button (seen on render: "▶" above "Обработать").
+test("style.css: record action bar wraps whole buttons, never the label inside one", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const row = css.match(/^\.record-action-bar \.run-row \{[^}]*\}/m);
+  assert.ok(row && /flex-wrap: wrap/.test(row[0]), ".run-row inside the bar wraps");
+  const btn = css.match(/^\.record-action-bar \.btn \{[^}]*\}/m);
+  assert.ok(btn && /white-space: nowrap/.test(btn[0]), "bar buttons keep their label on one line");
+});
