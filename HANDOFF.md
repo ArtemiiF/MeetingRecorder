@@ -452,4 +452,5 @@ Preflight-панель: у строки Микрофон — кнопка «Ра
 
 - macOS: `timeout` НЕТ (только `gtimeout`); pytest через `../venv/bin/python -m pytest tests/ -q`; venv: numpy 2.4.4, scipy 1.17.1. Bare `grep` в этой среде мангуется rtk-хуком — субагентам использовать `rtk proxy grep`.
 - LM Studio `:1234`: reasoning-модель (max_tokens ≥1500-2500) + embedding-модель для вектора; без неё keyword-only + warn.
+- **Выгрузка моделей LM Studio** (v1.4.25): все POST к `:1234` идут через `lmstudio_post`, он добавляет `"ttl": 300`. По докам LM Studio (ttl-and-auto-evict) ttl из запроса задаётся модели, которую этот запрос загрузил (JIT), и таймер простоя сбрасывается на каждом запросе; модель из `lms load` без `--ttl` остаётся до ручной выгрузки. Как ttl запроса действует на уже загруженную модель, доки не говорят. Вживую (с загрузкой модели) не проверено. Тест держит `requests.post(` в backend.py ровно в одном месте.
 - Preflight-панель: LM Studio / разрешения / ffmpeg / модель / HF-токен / embedding. Секция «Модели»: статус кеша + докачка (MLX Whisper ~1.5 ГБ, Silero VAD, pyannote 3.1 ×3).

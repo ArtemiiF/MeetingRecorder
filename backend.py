@@ -108,6 +108,17 @@ def log(msg):
     emit("log", msg=str(msg), stage=_CURRENT_STAGE)
 
 
+# LM Studio unloads a model that one of these requests loaded after this many
+# seconds without requests.
+LMSTUDIO_IDLE_TTL_S = 300
+
+
+def lmstudio_post(url, *, json, timeout):
+    """Every POST to LM Studio goes through here so each request carries the idle TTL."""
+    import requests
+    return requests.post(url, json={**json, "ttl": LMSTUDIO_IDLE_TTL_S}, timeout=timeout)
+
+
 def stage(name, msg):
     """Mark a pipeline stage as started; later log() lines are tagged with it."""
     global _CURRENT_STAGE
@@ -679,7 +690,7 @@ class Pipeline:
                 }
                 if self.FAST_MODEL:
                     payload["model"] = self.FAST_MODEL
-                resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=timeout)
+                resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=timeout)
                 if resp.status_code != 200:
                     continue
                 msg = (resp.json().get("choices") or [{}])[0].get("message", {})
@@ -728,7 +739,6 @@ class Pipeline:
         if not transcript or not transcript.strip():
             return []
         import re
-        import requests
         try:
             payload = {
                 "messages": [
@@ -739,7 +749,7 @@ class Pipeline:
             }
             if self.FAST_MODEL:
                 payload["model"] = self.FAST_MODEL
-            resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=120)
+            resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=120)
             if resp.status_code != 200:
                 log(f"⚠️ LM Studio HTTP {resp.status_code} — предложения словаря пропущены")
                 return []
@@ -927,7 +937,6 @@ class Pipeline:
 
     # ── LLM summary with the user's custom prompt ─────────────────────────
     def summarize(self, transcript, user_prompt):
-        import requests
         try:
             sys_msg = ("Ты помощник для обработки расшифровок встреч. "
                        "Отвечай в Markdown. Сохраняй английские термины как есть.")
@@ -956,7 +965,7 @@ class Pipeline:
             }
             if self.MAIN_MODEL:
                 payload["model"] = self.MAIN_MODEL
-            resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=300)
+            resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=300)
             if resp.status_code != 200:
                 log(f"⚠️ LM Studio HTTP {resp.status_code}")
                 return None
@@ -980,7 +989,6 @@ class Pipeline:
         """Short topical title via a tiny LLM call (for note frontmatter + history label).
         NB: reasoning models burn output tokens 'thinking' before emitting content, so a
         small max_tokens yields finish_reason=length with empty content — needs headroom."""
-        import requests
         import re
         try:
             system_prompt = "Ты даёшь короткие заголовки встреч. Ответь только заголовком."
@@ -1003,7 +1011,7 @@ class Pipeline:
             }
             if self.FAST_MODEL:
                 payload["model"] = self.FAST_MODEL
-            resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=120)
+            resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=120)
             if resp.status_code == 200:
                 msg = (resp.json().get("choices") or [{}])[0].get("message", {})
                 c = (msg.get("content") or "").strip()
@@ -1023,7 +1031,6 @@ class Pipeline:
     def infer_speaker_names(self, transcript):
         """Guess real names for diarized speaker labels from the transcript (only when
         clearly stated — introduced themselves / addressed by name). Returns {label: name}."""
-        import requests
         import re
         import json
         labels = sorted(set(re.findall(r"\*\*\[([^\]]+)\]\*\*", transcript)))
@@ -1043,7 +1050,7 @@ class Pipeline:
             }
             if self.MAIN_MODEL:
                 payload["model"] = self.MAIN_MODEL
-            resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=120)
+            resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=120)
             if resp.status_code == 200:
                 msg = (resp.json().get("choices") or [{}])[0].get("message", {})
                 # Content only: a truncated reasoning trace quotes the prompt's own
@@ -1095,7 +1102,6 @@ class Pipeline:
         reasoning_content; only objects with the items/decisions shape survive. A long
         transcript is cut to its head and tail: agreements tend to come at the end.
         Malformed/empty output degrades to {} — no note section, no crash."""
-        import requests
         try:
             payload = {
                 "messages": [
@@ -1115,7 +1121,7 @@ class Pipeline:
             }
             if self.MAIN_MODEL:
                 payload["model"] = self.MAIN_MODEL
-            resp = requests.post(self.LMSTUDIO_API, json=payload, timeout=180)
+            resp = lmstudio_post(self.LMSTUDIO_API, json=payload, timeout=180)
             if resp.status_code != 200:
                 return {}
             msg = (resp.json().get("choices") or [{}])[0].get("message", {})
@@ -2067,7 +2073,6 @@ def cmd_classify(note_path, existing_json="", main_model="", language=""):
     (backend.py's Pipeline.generate_title) — otherwise the model tends to answer in
     whatever language its own instructions are written in (Russian) regardless of the
     meeting's actual language."""
-    import requests
     import re
     import json
     try:
@@ -2116,7 +2121,7 @@ def cmd_classify(note_path, existing_json="", main_model="", language=""):
         }
         if main_model:
             payload["model"] = main_model
-        resp = requests.post("http://localhost:1234/v1/chat/completions", json=payload, timeout=120)
+        resp = lmstudio_post("http://localhost:1234/v1/chat/completions", json=payload, timeout=120)
         if resp.status_code == 200:
             msg = (resp.json().get("choices") or [{}])[0].get("message", {})
             c = (msg.get("content") or "") or (msg.get("reasoning_content") or "")
@@ -2201,7 +2206,6 @@ def cmd_classify_terms(terms_file, fast_model=""):
     parseable JSON object — mirrors suggest_glossary_terms's "LM down → log and
     return safely" pattern, adapted to this command's own event protocol."""
     import re
-    import requests
     try:
         raw = Path(terms_file).read_text(encoding="utf-8")
         terms = json.loads(raw)
@@ -2233,7 +2237,7 @@ def cmd_classify_terms(terms_file, fast_model=""):
         }
         if fast_model:
             payload["model"] = fast_model
-        resp = requests.post("http://localhost:1234/v1/chat/completions", json=payload, timeout=120)
+        resp = lmstudio_post("http://localhost:1234/v1/chat/completions", json=payload, timeout=120)
         if resp.status_code != 200:
             emit("error", msg=f"LM Studio HTTP {resp.status_code} — разбор по категориям недоступен")
             return
@@ -2327,12 +2331,11 @@ def _rag_discover_embed_model(base_url):
 def _rag_embed(texts, base_url, model):
     """Embed a list of strings via LM Studio embeddings endpoint.
     Returns list of raw float bytes (one per input) or None on failure."""
-    import requests
     import struct
     if not texts:
         return []
     try:
-        resp = requests.post(
+        resp = lmstudio_post(
             f"{base_url}/v1/embeddings",
             json={"model": model, "input": texts},
             timeout=120,
@@ -2618,7 +2621,6 @@ def cmd_search(root, db_path, query=None, embed_model=None, messages=None, main_
 
     Returns found/answer/citations JSON event.
     """
-    import requests
     import json as _json
 
     # ── 0. Normalise input to a messages list ─────────────────────────────
@@ -2655,7 +2657,7 @@ def cmd_search(root, db_path, query=None, embed_model=None, messages=None, main_
                 role = m.get("role", "user")
                 content = m.get("content", "").strip()
                 history_text += f"[{role}]: {content}\n"
-            resp = requests.post(
+            resp = lmstudio_post(
                 f"{_RAG_BASE_URL}/v1/chat/completions",
                 json={
                     "messages": [
@@ -2747,7 +2749,7 @@ def cmd_search(root, db_path, query=None, embed_model=None, messages=None, main_
         }
         if main_model:
             answer_payload["model"] = main_model
-        resp = requests.post(
+        resp = lmstudio_post(
             f"{_RAG_BASE_URL}/v1/chat/completions",
             json=answer_payload,
             timeout=300,
