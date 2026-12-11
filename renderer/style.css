@@ -10,117 +10,56 @@
   --accent: #4c8bf5; --danger: #e5484d; --ok: #3fb950;
   --accent-fill: #3a6fd0; --accent-fill-hover: #3160b8; --accent-fill-text: #fff;
   --danger-fill: #d3363b;
-  --warn: #f5a623; --pre-bg: #0c0f13; --overlay: rgba(0,0,0,.55);
+  --warn: #f5a623; --pre-bg: #0c0f13; --overlay: rgba(0,0,0,.22);
   --ok-tint: rgba(63,185,80,.1); --danger-tint: rgba(229,72,77,.1); --rec-tint: rgba(240,106,60,.12);
   --rec: #f06a3c; --rec-fill: #c94318; --selection: #2b4a86;
   --selection-text: #fff; --selection-muted: #cdd9ee;
-  --inactive: #6b7480; --sidebar: #161b22;
-  /* typography — same in every theme, not part of the theme override blocks below */
-  --font-heading: 'Unbounded', -apple-system, "SF Pro Text", system-ui, "Apple Color Emoji", sans-serif;
-  --font-body: 'Onest', -apple-system, "SF Pro Text", system-ui, "Apple Color Emoji", sans-serif;
-  /* decorative (A-1): --grad-card/--grad-primary/--shadow-primary/--act-glow depend
-     on --card/--accent-fill/--accent, so they're re-declared per theme below (OKLCH-
-     derived, see the commit report for the exact numbers). --shadow-card/
-     --shadow-inset/--shadow-btn/--rec-glow use fixed black/white overlay alphas (or
-     the global --rec) and are theme-agnostic — declared once, here only. */
-  --shadow-card: inset 0 1px 0 rgba(255,255,255,.045), 0 2px 6px rgba(0,0,0,.35), 0 12px 30px rgba(0,0,0,.28);
+  --inactive: #6b7480;
+  /* typography — the system font (SF Pro), same in every theme */
+  --font-heading: -apple-system, BlinkMacSystemFont, system-ui, "Apple Color Emoji", sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, system-ui, "Apple Color Emoji", sans-serif;
+  /* --act-glow depends on --accent, so each theme re-declares it below; --shadow-inset
+     and --rec-glow are theme-agnostic. */
   --shadow-inset: inset 0 1px 3px rgba(0,0,0,.4);
-  --shadow-btn: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 3px rgba(0,0,0,.3);
   --rec-glow: 0 0 10px 2px rgba(240,106,60,.5);
-  --grad-card: linear-gradient(180deg, #1f242b 0%, #171b22 100%);
-  --grad-primary: linear-gradient(180deg, #4378da 0%, #3166c6 100%);
-  --shadow-primary: 0 4px 16px 0 rgba(58,111,208,.4);
   --act-glow: 0 0 12px rgba(76,139,245,.35);
-}
-
-/* Vendored locally (offline app, no network font loading) — Unbounded + Onest,
-   OFL-licensed (see renderer/fonts/OFL-Unbounded.txt / OFL-Onest.txt). Cyrillic+
-   latin subsets only — matches the app's RU/EN-only UI, skips latin-ext/
-   cyrillic-ext/vietnamese. Both families are variable fonts; Google's own CSS2 API
-   serves ONE physical file per subset covering the whole weight axis rather than a
-   separate static file per weight, so these discrete-weight @font-face blocks
-   intentionally share a src per subset — this mirrors the CSS Google's own
-   fonts.googleapis.com/css2 endpoint would have produced for a modern browser, just
-   self-hosted. See the B-3 commit report for the exact vendored gstatic.com URLs. */
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 400; font-display: swap;
-  src: url('fonts/onest-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 500; font-display: swap;
-  src: url('fonts/onest-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 600; font-display: swap;
-  src: url('fonts/onest-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 400; font-display: swap;
-  src: url('fonts/onest-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 500; font-display: swap;
-  src: url('fonts/onest-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Onest'; font-style: normal; font-weight: 600; font-display: swap;
-  src: url('fonts/onest-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 400; font-display: swap;
-  src: url('fonts/unbounded-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 500; font-display: swap;
-  src: url('fonts/unbounded-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 600; font-display: swap;
-  src: url('fonts/unbounded-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 400; font-display: swap;
-  src: url('fonts/unbounded-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 500; font-display: swap;
-  src: url('fonts/unbounded-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Unbounded'; font-style: normal; font-weight: 600; font-display: swap;
-  src: url('fonts/unbounded-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  /* Liquid Glass. The window itself is see-through (main.js vibrancy); every surface
+     is a tint of the theme's own --bg/--card over it, so the four themes tint the
+     glass. --glass-wash must stay dense (~60%): Chromium draws a backdrop-filter's
+     blurred image OVER the original backdrop, so over a see-through backdrop the
+     sharp original shows through the glass. */
+  --glass-wash: color-mix(in srgb, var(--bg) 58%, transparent);
+  --glass-chrome: color-mix(in srgb, var(--card) 36%, transparent);
+  --glass-content: color-mix(in srgb, var(--card) 70%, transparent);
+  --glass-sheet: color-mix(in srgb, var(--card) 72%, transparent);
+  --glass-select: color-mix(in srgb, var(--selection) 78%, transparent);
+  --glass-control: rgba(255,255,255,.075);
+  --glass-control-hover: rgba(255,255,255,.13);
+  --glass-field: rgba(0,0,0,.24);
+  --glass-hover: rgba(255,255,255,.06);
+  --glass-tile: rgba(255,255,255,.045);
+  --glass-tile-line: rgba(255,255,255,.08);
+  --glass-rim: linear-gradient(155deg, rgba(255,255,255,.50), rgba(255,255,255,.10) 26%, rgba(255,255,255,.03) 58%, rgba(255,255,255,.20) 100%);
+  --glass-blur: blur(24px) saturate(175%);
+  --glass-inner: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 22px rgba(255,255,255,.03);
+  --glass-shadow: 0 12px 36px rgba(0,0,0,.30), 0 1px 3px rgba(0,0,0,.22);
+  --glass-raised: inset 0 1px 0 rgba(255,255,255,.24), 0 2px 6px rgba(0,0,0,.28);
+  /* rim for glass that scrolls its own content (a ::before rim would scroll away) */
+  --glass-rim-shadow: inset 0 1px 0 rgba(255,255,255,.30), inset 0 0 0 1px rgba(255,255,255,.12);
+  --r-panel: 22px; --r-card: 18px; --r-field: 11px;
 }
 
 /* Theme overrides — neutral+accent+selection tokens only (see comment above).
    --accent-fill-hover: OKLCH L reduced ~8% from --accent-fill (classic's own
    fill→hover pair is a ~9.4% L reduction, so 8% keeps parity); verified in the
-   commit report that contrast(hover, accent-fill-text) stays ≥4.5:1 for all three.
-   --sidebar: OKLCH midpoint (t=0.5) between --bg and --card, same method used to
-   describe (not re-derive) classic's own pre-existing --sidebar. */
+   commit report that contrast(hover, accent-fill-text) stays ≥4.5:1 for all three. */
 [data-theme="pervanche"] {
   --bg: #15141A; --card: #1C1B23; --card2: #24222C;
   --fg: #E9E7F0; --muted: #9A95A8; --line: #363341;
   --accent: #C3B8F7; --accent-fill: #AB9FF2; --accent-fill-hover: #998cde;
   --accent-fill-text: #171233;
   --selection: #2D2650; --selection-text: #C3B8F7; --selection-muted: #9A95A8;
-  --pre-bg: #0F0E13; --sidebar: #18171e;
-  /* decorative (A-1), OKLCH-derived from this theme's own --card/--accent-fill/--accent —
-     see the commit report for the exact deltas and the muted-on-card contrast check. */
-  --grad-card: linear-gradient(180deg, #212028 0%, #19181f 100%);
-  --grad-primary: linear-gradient(180deg, #b4a8fc 0%, #a296e8 100%);
-  --shadow-primary: 0 4px 16px 0 rgba(171,159,242,.4);
+  --pre-bg: #0F0E13;
   --act-glow: 0 0 12px rgba(195,184,247,.35);
 }
 [data-theme="teal"] {
@@ -129,10 +68,7 @@
   --accent: #7FD4E6; --accent-fill: #62C3D6; --accent-fill-hover: #4dafc2;
   --accent-fill-text: #06232B;
   --selection: #163541; --selection-text: #7FD4E6; --selection-muted: #8FA0A7;
-  --pre-bg: #0C0F11; --sidebar: #15191b;
-  --grad-card: linear-gradient(180deg, #1e2225 0%, #161a1c 100%);
-  --grad-primary: linear-gradient(180deg, #6ccde0 0%, #58b9cc 100%);
-  --shadow-primary: 0 4px 16px 0 rgba(98,195,214,.4);
+  --pre-bg: #0C0F11;
   --act-glow: 0 0 12px rgba(127,212,230,.35);
 }
 [data-theme="orchid"] {
@@ -141,24 +77,30 @@
   --accent: #F3AECB; --accent-fill: #EF9CC0; --accent-fill-hover: #da89ac;
   --accent-fill-text: #33081D;
   --selection: #3D2032; --selection-text: #F3AECB; --selection-muted: #A2929C;
-  --pre-bg: #100C0F; --sidebar: #1a1619;
-  --grad-card: linear-gradient(180deg, #231e22 0%, #1b161a 100%);
-  --grad-primary: linear-gradient(180deg, #f9a5ca 0%, #e593b6 100%);
-  --shadow-primary: 0 4px 16px 0 rgba(239,156,192,.4);
+  --pre-bg: #100C0F;
   --act-glow: 0 0 12px rgba(243,174,203,.35);
 }
 html, body { height: 100%; }
 body {
   display: flex;
   font-family: var(--font-body);
-  background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.45;
+  background: var(--glass-wash); color: var(--fg); font-size: 14px; line-height: 1.45;
 }
 .tag { color: var(--muted); font-size: 12px; }
 /* main IS the scrollable content column (flex-row sibling of #sidebar below) —
    html/body height:100% + body's default align-items:stretch gives it the full
    viewport height for free, so its own overflow-y:auto scrolls independently of
    #sidebar, which never scrolls. */
-main { flex: 1; min-width: 0; overflow-y: auto; max-width: 860px; margin: 0 auto; padding: 20px 24px 60px; }
+main { flex: 1; min-width: 0; overflow-y: auto; max-width: 860px; margin: 0 auto; padding: 0 24px 60px; }
+/* the 10px strip above the stuck section header: what scrolls there is blurred, not
+   sharp. A sticky child of main itself — inside the header it would only see the
+   header (a backdrop-filter element is the backdrop root of its children). */
+main::before {
+  content: ""; display: block; position: sticky; top: 0; z-index: 6;
+  height: 10px; margin: 0 -10px -10px;
+  background: color-mix(in srgb, var(--bg) 30%, transparent);
+  backdrop-filter: blur(10px);
+}
 /* wide two-panel views (rail + content, or subnav + content) get more breathing
    room than the single-column Словарь view (and Запись below 1100px — see the
    record-layout media query further down for its own conditional widening);
@@ -170,31 +112,52 @@ main:has(> #view-para:not(.hidden)),
 main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .hidden { display: none !important; }
 
-/* slim per-view title line at the top of the content column, replacing the old
-   shared <header>; text/tag visibility are set by switchView() in renderer.js. */
+/* per-view title bar at the top of the content column; text/tag visibility are set by
+   switchView() in renderer.js. Clear glass the page scrolls under (glass.js puts the
+   edge refraction in front of this backdrop-filter); with the title bar hidden it also
+   drags the window. 53px tall — .history-rail's sticky top depends on that. */
 .content-header {
-  display: flex; align-items: baseline; gap: 12px;
-  padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--line);
+  position: sticky; top: 10px; z-index: 6;
+  display: flex; align-items: center; gap: 12px;
+  margin: 10px -10px 16px; padding: 12px 18px; border-radius: 18px;
+  background: var(--glass-chrome);
+  backdrop-filter: blur(5px) saturate(185%);
+  box-shadow: var(--glass-inner), 0 8px 24px rgba(0,0,0,.22);
+  -webkit-app-region: drag;
 }
-/* h1-level: 18->15px/500 per concept B (Unbounded renders wide at the old size/weight) */
-.content-header #contentTitle { font-family: var(--font-heading); font-size: 15px; font-weight: 500; }
+.content-header #contentTitle { font-family: var(--font-heading); font-size: 20px; font-weight: 700; letter-spacing: -.015em; }
+/* the header is the thinnest glass: plain --muted drops under 4.5:1 there when a light
+   desktop is behind the window, so its tag line sits halfway between --muted and --fg */
+.content-header .tag { color: color-mix(in srgb, var(--muted) 50%, var(--fg)); }
 
 /* left sidebar — logo, view nav, recording status, settings gear. Fixed width,
-   never scrolls; stretched to full viewport height by body's flex row. */
+   never scrolls; stretched to full viewport height by body's flex row. A floating
+   glass pane: the window buttons sit on its top (padding-top leaves them room,
+   main.js trafficLightPosition) and it drags the window. */
 #sidebar {
-  flex: 0 0 196px; display: flex; flex-direction: column;
-  background: var(--sidebar); border-right: 1px solid var(--line);
-  padding: 16px 12px; gap: 4px;
+  position: relative; flex: 0 0 196px; display: flex; flex-direction: column;
+  margin: 10px 0 10px 10px; padding: 54px 10px 14px; gap: 4px;
+  border-radius: var(--r-panel);
+  background: var(--glass-chrome);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-inner), var(--glass-shadow);
+  -webkit-app-region: drag;
 }
-.sidebar-logo { font-family: var(--font-heading); font-size: 15px; font-weight: 600; padding: 4px 8px 16px; }
+/* A drag region swallows clicks, so controls inside one opt out. The sheet opts out
+   too: in a narrow window it lies over the sidebar, and Electron is understood to build
+   drag regions from element boxes without regard to stacking (not checked live). Only
+   the sheet, not the whole overlay, so the window still moves while a sheet is open. */
+#sidebar button, .modal { -webkit-app-region: no-drag; }
+.sidebar-logo { font-family: var(--font-heading); font-size: 15px; font-weight: 700; letter-spacing: -.01em; padding: 0 10px 14px; }
 .sidebar-nav { display: flex; flex-direction: column; gap: 2px; }
 .topbtn {
   display: block; width: 100%; text-align: left;
-  background: transparent; color: var(--muted); border: none; border-radius: 8px;
-  padding: 10px 12px; cursor: pointer; font-size: 14px; font-family: inherit;
+  background: transparent; color: color-mix(in srgb, var(--fg) 78%, transparent); border: none; border-radius: 12px;
+  padding: 9px 12px; cursor: pointer; font-size: 14px; font-family: inherit;
 }
-.topbtn:hover { background: var(--card2); }
-.topbtn.active { background: var(--selection); color: var(--selection-text); }
+.topbtn:hover { background: var(--glass-hover); }
+.topbtn.active { background: var(--glass-select); color: var(--selection-text);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.20), 0 2px 8px rgba(0,0,0,.22); }
 .rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   background: var(--rec); box-shadow: var(--rec-glow); animation: pulse 1s ease-in-out infinite; }
 /* recording status block, pinned to the bottom of the sidebar via margin-top:auto
@@ -203,7 +166,7 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
    entirely (via the shared .hidden rule above) when not recording. */
 .sidebar-rec {
   margin-top: auto; display: flex; align-items: center; gap: 8px;
-  padding: 10px 12px; border-radius: 8px; background: var(--card2);
+  padding: 10px 12px; border-radius: 14px; background: var(--rec-tint);
 }
 .sidebar-rec-label { font-size: 12px; color: var(--fg); flex: 1; }
 /* .settings-btn's shared margin-left:auto (below) is a cross-axis auto-margin in
@@ -212,26 +175,36 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
    in the modal-head row still needs the shared rule as-is. */
 #sidebar .settings-btn { margin-left: 0; margin-top: 8px; align-self: center; }
 
+/* glass rim: a thin light edge, brighter at the top-left, on every glass surface */
+#sidebar::before, .card::before, .note-view::before, .trash-row::before,
+.content-header::before, .btn::before, .tabs::before, .result-tabs::before, .para-seg::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px;
+  background: var(--glass-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  pointer-events: none;
+}
+
 /* history view: left rail + right note */
 .history-layout { display: flex; gap: 16px; align-items: flex-start; }
 .history-rail {
-  /* top/max-height rebased for the sidebar redesign: the old header+topnav chrome
-     (which top:110px / calc(100vh-160px) accounted for) is gone — main now only
-     has its own small padding-top + .content-header above the rail. */
-  flex: 0 0 280px; max-height: calc(100vh - 70px); overflow-y: auto;
-  background: var(--grad-card); box-shadow: var(--shadow-card); border: 1px solid var(--line); border-radius: 12px; padding: 8px;
-  position: sticky; top: 16px;
+  /* sticks right under the stuck section header: 10px (its top) + 53px (its height)
+     + 16px gap = 79px; max-height leaves a 16px gap at the bottom of the window. */
+  flex: 0 0 280px; max-height: calc(100vh - 95px); overflow-y: auto;
+  background: var(--glass-content); backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-rim-shadow), var(--glass-inner), var(--glass-shadow); border-radius: var(--r-card); padding: 8px;
+  position: sticky; top: 79px;
 }
 .rail-head { display: flex; justify-content: space-between; align-items: center;
   color: var(--muted); font-size: 12px; padding: 4px 6px 8px; }
 .rail-head-btns { display: flex; gap: 6px; }
 .rail-item {
   display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
-  background: transparent; border: none; border-radius: 8px; padding: 8px 12px;
+  background: transparent; border: none; border-radius: 11px; padding: 8px 12px;
   cursor: pointer; color: var(--fg); font-family: inherit;
 }
-.rail-item:hover { background: var(--card2); }
-.rail-item.active { background: var(--selection); color: var(--selection-text); }
+.rail-item:hover { background: var(--glass-hover); }
+.rail-item.active { background: var(--glass-select); color: var(--selection-text); }
 .rail-title { font-size: 13px; font-weight: 500;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; text-overflow: ellipsis; }
@@ -255,8 +228,7 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 }
 .rail-dates { display: flex; gap: 6px; }
 .rail-dates input { flex: 1; min-width: 0; }
-/* note-title: 20->17px, explicit 500 weight (was inheriting normal/400) per concept B */
-.note-title { font-family: var(--font-heading); font-size: 17px; font-weight: 500; margin-bottom: 12px; }
+.note-title { font-family: var(--font-heading); font-size: 22px; font-weight: 700; letter-spacing: -.015em; margin-bottom: 12px; }
 /* История empty states: nothing recorded yet (centered, mirrors the record-view CTA), or
    auto-opened most-recent note replacing the old static "Выбери заметку слева" hint. */
 .note-view-empty {
@@ -272,10 +244,12 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
    switch via a horizontal pill group at the top of para-main. Same .subbtn class and
    data-sub attribute as before (subSwitchPara/click-wiring in renderer.js untouched);
    only the container's own layout changed from a column of rows to an inline pill bar. */
-.para-seg { display: inline-flex; gap: 2px; background: var(--card2); border: 1px solid var(--line);
+.para-seg { position: relative; display: inline-flex; gap: 2px; background: rgba(0,0,0,.20);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.28);
   border-radius: 999px; padding: 3px; margin-bottom: 14px; }
 .para-seg .subbtn { padding: 6px 16px; border-radius: 999px; }
-.para-seg .subbtn:hover:not(.active):not(:disabled) { background: var(--line); color: var(--fg); }
+.para-seg .subbtn:hover:not(.active):not(:disabled) { background: var(--glass-hover); color: var(--fg); }
+.para-seg .subbtn.active { background: rgba(255,255,255,.14); color: var(--fg); box-shadow: var(--glass-raised); }
 .subbtn { text-align: left; background: transparent; color: var(--muted); border: none;
   border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 13px; font-family: inherit; }
 .subbtn:hover:not(:disabled) { background: var(--card2); color: var(--fg); }
@@ -302,8 +276,8 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .para-names label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .para-names input { flex: 1; }
 .para-inbox { display: flex; flex-direction: column; gap: 8px; }
-.para-row { display: flex; flex-direction: column; gap: 8px; padding: 8px; background: var(--card2);
-  border: 1px solid var(--line); border-radius: 8px; }
+.para-row { display: flex; flex-direction: column; gap: 8px; padding: 8px; background: var(--glass-tile);
+  border: 1px solid var(--glass-tile-line); border-radius: 12px; }
 .para-row.filed { opacity: .55; border-color: var(--accent); }
 .para-row.filed .para-note { text-decoration: line-through; }
 /* top tier: full-width note name; bottom tier: category/project/action controls */
@@ -328,7 +302,8 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 /* Two lines (buildPendingRow): icon · name · time · ✕, then status · ▶. The rail is 262 px
    and one line needs ~300 px — the name got 0 px and «▶ Обработать» spilled out of the card. */
 .rail-item.pending { cursor: default; flex-direction: row; flex-wrap: wrap; align-items: center;
-  column-gap: 8px; row-gap: 4px; margin-bottom: 6px; }
+  column-gap: 8px; row-gap: 4px; margin-bottom: 6px;
+  background: var(--glass-tile); border: 1px solid var(--glass-tile-line); }
 .rail-pending-line2 { flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .rail-pending-line2 .pending-play-btn { margin-left: auto; white-space: nowrap; flex: none; }
 /* A classic (non-overlay) scrollbar takes ~15 px of the rail: the badge gives way, not ▶. */
@@ -358,10 +333,10 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
    button semantics substitute) lives on .rail-group-toggle instead. */
 .rail-group-header {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-  background: transparent; border-radius: 8px; padding: 9px 10px;
+  background: transparent; border-radius: 11px; padding: 9px 10px;
   color: var(--fg); font-family: inherit; font-size: 13px;
 }
-.rail-group-header:hover { background: var(--card2); }
+.rail-group-header:hover { background: var(--glass-hover); }
 .rail-group-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
 /* Group-header title text (narrow-width overflow fix, carried from the old T2 pass): a
    long meeting title has no shrink/ellipsis rule of its own — inside the header's flex
@@ -397,7 +372,7 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .rail-rec-badge { display: inline-flex; align-items: center; border-radius: 999px;
   padding: 1px 8px; font-size: 10.5px; font-weight: 600; line-height: 1.6; white-space: nowrap; }
 .rail-rec-badge.wait { background: var(--rec-tint); color: var(--rec); }
-.rail-rec-badge.count { background: var(--card2); border: 1px solid var(--line); color: var(--muted); font-weight: 500; }
+.rail-rec-badge.count { background: var(--glass-control); border: 1px solid var(--glass-tile-line); color: var(--muted); font-weight: 500; }
 
 .btn.small.rail-action-btn { padding: 4px 10px; font-size: 12px; }
 
@@ -410,8 +385,10 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .note-view {
-  flex: 1; min-width: 0; background: var(--grad-card); box-shadow: var(--shadow-card); border: 1px solid var(--line);
-  border-radius: 12px; padding: 20px 24px; min-height: 300px;
+  position: relative; flex: 1; min-width: 0;
+  background: var(--glass-content); backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-inner), var(--glass-shadow);
+  border-radius: var(--r-card); padding: 20px 24px; min-height: 300px;
 }
 /* wrap, not overflow: at narrow window widths the header button row (Obsidian/К записи/
    Аудио/Путь/Переобработать/Удалить) is wider than the note view — same fix class as
@@ -422,11 +399,8 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .reprocess-picker label { margin-bottom: 10px; }
 .reprocess-picker .run-row { margin: 4px 0 0; }
 .note-body { font-size: 14px; line-height: 1.6; word-wrap: break-word; }
-.note-body h1 { font-family: var(--font-heading); font-size: 20px; margin: 14px 0 8px; }
-/* note-body h2: 16->13px, explicit 500 weight (was inheriting the UA-bold <h2>
-   default) per concept B; h1 above isn't in the concept's resize list — font swapped,
-   size/weight left as-is. */
-.note-body h2 { font-family: var(--font-heading); font-size: 13px; font-weight: 500; margin: 14px 0 6px; color: var(--fg); }
+.note-body h1 { font-family: var(--font-heading); font-size: 24px; font-weight: 700; letter-spacing: -.015em; margin: 14px 0 8px; }
+.note-body h2 { font-family: var(--font-heading); font-size: 17px; font-weight: 600; margin: 14px 0 6px; color: var(--fg); }
 .note-body h3 { font-size: 14px; margin: 12px 0 4px; color: var(--muted); }
 .note-body li { margin-left: 18px; }
 .note-body hr { border: none; border-top: 1px solid var(--line); margin: 14px 0; }
@@ -435,50 +409,67 @@ main:has(> #view-prompts:not(.hidden)) { max-width: 1200px; }
 .note-body summary { cursor: pointer; color: var(--accent); }
 
 .card {
-  background: var(--grad-card); box-shadow: var(--shadow-card); border: 1px solid var(--line);
-  border-radius: 12px; padding: 16px 20px; margin-bottom: 16px;
-  transition: box-shadow .14s, border-color .14s;
+  position: relative;
+  background: var(--glass-content); backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-inner), var(--glass-shadow);
+  border-radius: var(--r-card); padding: 16px 20px; margin-bottom: 16px;
 }
-/* card h2: 13->11px/500 per concept B; letter-spacing widened .04em->.08em to keep
-   the all-caps label legible at the smaller Unbounded size. */
-.card h2 { font-family: var(--font-heading); font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
-  color: var(--muted); margin-bottom: 14px; font-weight: 500; }
+.card h2 { font-family: var(--font-heading); font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--muted); margin-bottom: 14px; font-weight: 600; }
 
 label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 select, input[type=text], input[type=date], textarea {
-  width: 100%; background: var(--card2); color: var(--fg);
-  border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+  width: 100%; background: var(--glass-field); color: var(--fg);
+  border: 1px solid rgba(255,255,255,.07); border-radius: var(--r-field); padding: 8px 12px;
   font-size: 14px; font-family: inherit; box-shadow: var(--shadow-inset);
 }
 textarea { resize: vertical; line-height: 1.5; }
-select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent);
+  box-shadow: var(--shadow-inset), 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
 .hint { color: var(--muted); font-size: 12px; margin: 8px 0; }
 
-.tabs, .result-tabs { display: flex; gap: 4px; margin-bottom: 14px; }
+/* segmented controls: one sunken capsule, the chosen segment is a raised glass pill */
+.tabs, .result-tabs { position: relative; display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 14px;
+  border-radius: 999px; background: rgba(0,0,0,.20); box-shadow: inset 0 1px 2px rgba(0,0,0,.28); }
 .tab, .rtab {
   background: transparent; color: var(--muted); border: none;
-  padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  padding: 6px 16px; border-radius: 999px; cursor: pointer; font-size: 13px; font-family: inherit;
 }
-.tab.active, .rtab.active { background: var(--card2); color: var(--fg); }
+.tab:hover, .rtab:hover { color: var(--fg); }
+.tab.active, .rtab.active { background: rgba(255,255,255,.14); color: var(--fg); box-shadow: var(--glass-raised); }
 .tabpane.hidden, .result-pane.hidden { display: none; }
 
 .btn {
-  background: var(--card2); color: var(--fg); border: 1px solid var(--line);
-  border-radius: 8px; padding: 8px 16px; cursor: pointer; font-size: 14px;
-  font-family: inherit; box-shadow: var(--shadow-btn);
-  transition: background .12s, border-color .12s, box-shadow .14s;
+  position: relative;
+  background: var(--glass-control); color: var(--fg); border: none;
+  border-radius: 999px; padding: 8px 18px; cursor: pointer; font-size: 14px;
+  font-family: inherit; box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 2px 8px rgba(0,0,0,.18);
+  transition: background .12s, box-shadow .14s;
 }
-.btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--grad-primary); border-color: var(--accent-fill); color: var(--accent-fill-text); box-shadow: var(--shadow-primary); }
-.btn.primary:hover { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
+.btn:hover { background: var(--glass-control-hover); }
+/* tinted glass: the theme's accent, lighter at the top like light through glass */
+.btn.primary {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent-fill) 88%, white 12%),
+    color-mix(in srgb, var(--accent-fill) 82%, transparent));
+  color: var(--accent-fill-text);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.38), 0 6px 22px color-mix(in srgb, var(--accent-fill) 42%, transparent);
+}
+/* :not(.recording) — the record button is .primary too, and while it records its hover
+   must stay the recording colour, not turn back into the accent */
+.btn.primary:not(.recording):hover { background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent-fill-hover) 88%, white 12%),
+    color-mix(in srgb, var(--accent-fill-hover) 82%, transparent)); }
 .btn.primary:disabled { opacity: .4; cursor: not-allowed; }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
-.btn.big { padding: 12px 28px; font-size: 16px; font-weight: 600; }
-.btn.small { padding: 8px 12px; font-size: 13px; }
-.btn.ghost { background: transparent; }
-.btn.recording { background: var(--rec-fill); border-color: var(--rec-fill); color: #fff; box-shadow: var(--rec-glow); }
-.btn.danger { border-color: var(--danger); color: var(--danger); }
-.btn.danger:hover { background: var(--danger-fill); border-color: var(--danger-fill); color: #fff; }
+.btn.big { padding: 12px 30px; font-size: 16px; font-weight: 600; }
+.btn.small { padding: 7px 14px; font-size: 13px; }
+.btn.ghost { background: transparent; box-shadow: none; }
+.btn.ghost:hover { background: var(--glass-hover); }
+.btn.recording { background: color-mix(in srgb, var(--rec-fill) 88%, transparent); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.3), var(--rec-glow); }
+.btn.danger { color: var(--danger); }
+.btn.danger:hover { background: var(--danger-fill); color: #fff; }
 
 .btn:focus-visible, .topbtn:focus-visible, .tab:focus-visible, .rtab:focus-visible,
 .subbtn:focus-visible, .rail-item:focus-visible, .rail-group-toggle:focus-visible,
@@ -488,14 +479,14 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: var(--a
 { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .sys-status {
-  margin-top: 12px; padding: 8px 12px; border-radius: 8px; font-size: 13px;
-  background: var(--card2); color: var(--muted); border: 1px solid var(--line);
+  margin-top: 12px; padding: 8px 12px; border-radius: 12px; font-size: 13px;
+  background: var(--glass-tile); color: var(--muted); border: 1px solid var(--glass-tile-line);
 }
 .sys-status.ok { color: var(--ok); border-color: var(--ok); }
 .sys-status.warn { color: var(--warn); border-color: var(--warn); }
 .vu { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .vu-label { width: 20px; font-size: 14px; }
-.vu-track { flex: 1; height: 8px; background: var(--card2); border-radius: 4px; overflow: hidden; box-shadow: var(--shadow-inset); }
+.vu-track { flex: 1; height: 8px; background: rgba(0,0,0,.25); border-radius: 4px; overflow: hidden; box-shadow: var(--shadow-inset); }
 .vu-fill { height: 100%; width: 0%; background: var(--ok); transition: width .08s linear; }
 .opts-row { display: flex; gap: 14px; margin-bottom: 4px; }
 .opts-row label { flex: 0 0 auto; }
@@ -520,14 +511,19 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: var(--a
 /* settings gear + modal */
 .settings-btn { margin-left: auto; background: transparent; border: none; color: var(--muted);
   font-size: 20px; cursor: pointer; line-height: 1; padding: 2px 6px; border-radius: 8px; align-self: center; }
-.settings-btn:hover { color: var(--fg); background: var(--card2); }
+.settings-btn:hover { color: var(--fg); background: var(--glass-control); }
+/* The overlay must not scroll: Chromium's backdrop-filter only sees content inside the
+   nearest scroller, so a sheet inside a scrolling overlay showed the page behind it
+   sharp. The sheet scrolls itself, and its rim is a box-shadow (a ::before rim would
+   scroll away with the content). */
 .overlay { position: fixed; inset: 0; background: var(--overlay); z-index: 20;
-  display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px; overflow: auto; }
-.modal { background: var(--grad-card); box-shadow: var(--shadow-card); border: 1px solid var(--line); border-radius: 12px;
-  width: 100%; max-width: 560px; padding: 20px 24px; }
+  display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px; }
+.modal { position: relative; width: 100%; max-width: 560px; padding: 20px 24px;
+  max-height: calc(100vh - 96px); overflow-y: auto; border-radius: 26px;
+  background: var(--glass-sheet); backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: var(--glass-rim-shadow), inset 0 0 22px rgba(255,255,255,.03), 0 24px 70px rgba(0,0,0,.45); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-/* h1-level: 18->15px/500 per concept B, same bucket as .content-header #contentTitle */
-.modal-head h2 { font-family: var(--font-heading); font-size: 15px; font-weight: 500; }
+.modal-head h2 { font-family: var(--font-heading); font-size: 18px; font-weight: 700; }
 .modal-sec { margin-top: 18px; }
 .modal-sec h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px;
   display: flex; align-items: center; justify-content: space-between; }
@@ -561,7 +557,10 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
    rows) centers itself with a 20px bottom margin, meant for sitting alone between cards;
    nested here as one flex item among others it would sit visually offset from
    #processLatestBtn/#timer. Neutralized only in this context. */
-.record-action-bar .run-row { margin: 0; justify-content: flex-start; }
+.record-action-bar .run-row { margin: 0; justify-content: flex-start; flex-wrap: wrap; }
+/* in the 420px left column ▶ Обработать + ↻ Повторить + Заново don't fit one line with
+   the capsule paddings: whole buttons wrap, never the words inside them */
+.record-action-bar .btn { white-space: nowrap; }
 /* Own row under the button + timer, so the timer never jumps when the hint appears. */
 .process-latest-hint { color: var(--muted); font-size: 12px; flex-basis: 100%; order: 1; }
 /* Hidden together with its button (import tab, История reprocess hide the button only). */
@@ -581,7 +580,17 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
     align-self: stretch; display: flex; flex-direction: column;
   }
   .record-col-right { flex: 1; min-width: 0; }
-  .record-action-bar { position: sticky; bottom: 0; background: var(--bg); margin-top: auto; z-index: 3; }
+  .record-action-bar { position: sticky; bottom: 10px; margin-top: auto; z-index: 3;
+    border-top: none; border-radius: 20px; padding: 12px 14px;
+    background: var(--glass-chrome); backdrop-filter: blur(5px) saturate(185%);
+    box-shadow: var(--glass-inner), 0 10px 30px rgba(0,0,0,.30); }
+  .record-action-bar::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px;
+    background: var(--glass-rim);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+    pointer-events: none;
+  }
 }
 
 /* glossary: chip list */
@@ -590,8 +599,9 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .chip {
   display: inline-flex; align-items: center; gap: 4px;
-  background: var(--card2); border: 1px solid var(--line); border-radius: 999px;
+  background: var(--glass-control); border: 1px solid var(--glass-tile-line); border-radius: 999px;
   padding: 4px 4px 4px 12px; font-size: 13px; color: var(--fg);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.10);
 }
 .chip-remove {
   background: transparent; border: none; color: var(--muted); cursor: pointer;
@@ -648,8 +658,8 @@ body.processing .history-row button { opacity: .4; pointer-events: none; }
 .import-queue { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
 .import-queue.hidden { display: none; }
 .queue-item { display: flex; align-items: center; gap: 8px; padding: 4px 12px;
-  border-radius: 8px; font-size: 13px; color: var(--muted);
-  background: var(--card2); border: 1px solid var(--line); }
+  border-radius: 12px; font-size: 13px; color: var(--muted);
+  background: var(--glass-tile); border: 1px solid var(--glass-tile-line); }
 .queue-item.queue-running { color: var(--fg); border-color: var(--accent);
   animation: pulse 1s ease-in-out infinite; }
 .queue-item.queue-done { color: var(--ok); border-color: var(--ok); }
@@ -664,7 +674,7 @@ body.processing .queue-item button { opacity: .4; pointer-events: none; }
 .stages { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .stage {
   padding: 4px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
-  background: var(--card2); color: var(--muted); border: 1px solid var(--line);
+  background: var(--glass-control); color: var(--muted); border: 1px solid var(--glass-tile-line);
   user-select: none; transition: transform .08s;
 }
 .stage:hover { transform: translateY(-1px); }
@@ -684,7 +694,7 @@ body.processing .queue-item button { opacity: .4; pointer-events: none; }
 .stage.selected { box-shadow: 0 0 0 2px var(--accent); }
 
 pre {
-  background: var(--pre-bg); border: 1px solid var(--line); border-radius: 8px;
+  background: color-mix(in srgb, var(--pre-bg) 70%, transparent); border: none; border-radius: 12px;
   padding: 12px 16px; font-size: 13px; line-height: 1.5;
   /* #logs/#histLogs (both <pre>) render pushLog/appendLog's emoji-prefixed lines
      (✅/⏭/⚠️/❌/💾/⏹/▶) — needs the color-emoji fallback same as --font-body/heading. */
@@ -695,7 +705,7 @@ pre {
 #logs, #histLogs { color: var(--muted); max-height: 200px; }
 .result-pane { color: var(--fg); max-height: 460px; }
 .result-actions { display: flex; gap: 8px; margin-bottom: 12px; }
-.speaker-map { background: var(--card2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.speaker-map { background: var(--glass-tile); border: 1px solid var(--glass-tile-line); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
 .speaker-title { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .speaker-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
 .speaker-old { flex: 0 0 130px; font-size: 13px; }
@@ -717,13 +727,13 @@ pre {
 }
 .chat-bubble-user {
   align-self: flex-end;
-  background: var(--selection); color: var(--selection-text);
+  background: var(--glass-select); color: var(--selection-text);
   border-bottom-right-radius: 4px;
 }
 .chat-bubble-assistant {
   align-self: flex-start;
-  background: var(--card2); color: var(--fg);
-  border: 1px solid var(--line); border-bottom-left-radius: 4px;
+  background: var(--glass-tile); color: var(--fg);
+  border: 1px solid var(--glass-tile-line); border-bottom-left-radius: 4px;
 }
 .chat-text { }
 .chat-cites {
@@ -757,14 +767,29 @@ pre {
 .trash-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .trash-count { color: var(--muted); font-size: 12px; }
 .trash-row {
-  background: var(--grad-card); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: var(--shadow-card); padding: 11px 14px; margin-bottom: 8px;
+  position: relative; border-radius: 14px;
+  background: var(--glass-content); backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-inner), 0 6px 18px rgba(0,0,0,.22); padding: 11px 14px; margin-bottom: 8px;
   display: flex; align-items: center; gap: 12px;
 }
 .trash-row-icon { font-size: 16px; flex-shrink: 0; }
 .trash-row-main { flex: 1; min-width: 0; }
 .trash-row-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trash-row-meta { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
-.trash-days { flex-shrink: 0; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--card2); color: var(--muted); }
+.trash-days { flex-shrink: 0; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--glass-control); color: var(--muted); }
 .trash-days.warn { background: rgba(245, 166, 35, .12); color: var(--warn); }
 .trash-acts { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* macOS «Уменьшить прозрачность» (Reduce transparency): solid panels, no blur. glass.js
+   reads backdrop-filter from here, so it adds no refraction either. */
+@media (prefers-reduced-transparency: reduce) {
+  body { background: var(--bg); }
+  main::before { background: var(--bg); backdrop-filter: none; }
+  #sidebar, .content-header, .card, .note-view, .trash-row, .history-rail, .modal {
+    background: var(--card); backdrop-filter: none;
+  }
+}
+/* below 1100px the action bar is a plain row in the flow, not a panel */
+@media (prefers-reduced-transparency: reduce) and (min-width: 1100px) {
+  .record-action-bar { background: var(--card); backdrop-filter: none; }
+}

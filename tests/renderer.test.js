@@ -7356,3 +7356,180 @@ test("style.css: rail badges don't wrap into two lines; note-view header actions
   const actions = css.match(/\.note-actions \{[^}]*\}/);
   assert.ok(actions && /flex-wrap: wrap/.test(actions[0]), ".note-actions wraps");
 });
+
+// ── Liquid Glass (v1.4.26) ───────────────────────────────────────────────────
+// Edge refraction: glass.js builds a displacement map per floating glass panel and
+// feeds it to an SVG filter inside backdrop-filter. R/G = x/y shift, 128 = none.
+test("glass lens map: still in the middle and outside the rounded corner, samples inward at the rim", () => {
+  const { lensDisplacement } = require("../renderer/glass.js");
+  const w = 100, h = 60;
+  const d = lensDisplacement(w, h, 20, 10);
+  assert.equal(d.length, w * h * 4);
+  const shift = (x, y) => { const i = (y * w + x) * 4; return [d[i] - 128, d[i + 1] - 128]; };
+  assert.deepEqual(shift(50, 30), [0, 0], "middle");
+  assert.deepEqual(shift(12, 30), [0, 0], "past the bezel");
+  assert.deepEqual(shift(3, 3), [0, 0], "outside the rounded corner");
+  const [lx, ly] = shift(0, 30), [rx] = shift(99, 30), [, ty] = shift(50, 0), [, by] = shift(50, 59);
+  assert.ok(lx > 100 && ly === 0, `left rim samples to the right, got ${lx},${ly}`);
+  assert.ok(rx < -100, `right rim samples to the left, got ${rx}`);
+  assert.ok(ty > 100, `top rim samples downward, got ${ty}`);
+  assert.ok(by < -100, `bottom rim samples upward, got ${by}`);
+  assert.ok(shift(0, 30)[0] > shift(5, 30)[0] && shift(5, 30)[0] > 0, "strongest right at the rim");
+  const [cx, cy] = shift(8, 8);
+  assert.ok(cx > 0 && cy > 0 && Math.abs(cx - cy) <= 1, `corner samples diagonally inward, got ${cx},${cy}`);
+});
+
+test("index.html loads glass.js", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../renderer/index.html"), "utf8");
+  assert.ok(html.includes('<script src="glass.js"></script>'));
+});
+
+// The DOM half of glass.js, in jsdom with the browser APIs it needs stubbed: every
+// floating glass panel gets its own <filter>, and the refraction goes in front of the
+// panel's CSS backdrop-filter — or nowhere, when the CSS gives none.
+function bootGlass(cssBackdrop) {
+  const dom = new JSDOM(HTML, { runScripts: "outside-only", pretendToBeVisual: true });
+  const { window } = dom;
+  const ctl = { css: cssBackdrop, width: 200, resize: [], media: [] };
+  window.ResizeObserver = class { constructor(cb) { ctl.resize.push(cb); } observe() {} };
+  window.matchMedia = () => ({ matches: false, addEventListener: (_, cb) => ctl.media.push(cb) });
+  window.getComputedStyle = () => ({ backdropFilter: ctl.css, borderTopLeftRadius: "18px" });
+  Object.defineProperty(window.HTMLElement.prototype, "offsetWidth", { get: () => ctl.width });
+  Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", { get: () => 50 });
+  window.HTMLCanvasElement.prototype.getContext = () => ({
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {},
+  });
+  window.HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,TEST";
+  window.eval(fs.readFileSync(path.join(__dirname, "../renderer/glass.js"), "utf8"));
+  window.ctl = ctl;
+  return window;
+}
+
+test("glass.js: each floating glass panel gets its own lens filter in front of its CSS backdrop-filter", () => {
+  const window = bootGlass("blur(5px) saturate(1.85)");
+  const panels = [...window.document.querySelectorAll(".content-header, .record-action-bar, .modal")];
+  assert.equal(panels.length, 4, "section header, action bar, settings and setup sheets");
+  const ids = new Set();
+  for (const el of panels) {
+    const m = /^url\(#([\w-]+)\) blur\(5px\) saturate\(1\.85\)$/.exec(el.style.backdropFilter);
+    assert.ok(m, `${el.className}: ${el.style.backdropFilter}`);
+    ids.add(m[1]);
+    const filter = window.document.getElementById(m[1]);
+    assert.equal(filter && filter.tagName, "filter");
+    assert.equal(filter.querySelector("feImage").getAttribute("href"), "data:image/png;base64,TEST");
+    assert.equal(filter.querySelector("feDisplacementMap").getAttribute("in2"), "map");
+  }
+  assert.equal(ids.size, panels.length, "one filter per panel");
+});
+
+test("glass.js: no refraction where the CSS gives the panel no backdrop-filter", () => {
+  const window = bootGlass("none");
+  for (const el of window.document.querySelectorAll(".content-header, .record-action-bar, .modal")) {
+    assert.equal(el.style.backdropFilter, "", el.className);
+  }
+  // and no displacement map is drawn for nothing (a settings-sheet map is ~0.5M pixels)
+  for (const image of window.document.querySelectorAll("feImage")) {
+    assert.equal(image.getAttribute("href"), null);
+  }
+});
+
+// «Reduce transparency» switched while the app runs changes the CSS backdrop-filter
+// without any resize, so only the media listeners can pick it up.
+test("glass.js: switching «Reduce transparency» at runtime drops and restores the refraction", () => {
+  const window = bootGlass("blur(5px)");
+  const header = window.document.querySelector(".content-header");
+  assert.match(header.style.backdropFilter, /^url\(#[\w-]+\) blur\(5px\)$/);
+  window.ctl.css = "none";
+  window.ctl.media.forEach((cb) => cb());
+  assert.equal(header.style.backdropFilter, "", "dropped on reduce");
+  window.ctl.css = "blur(5px)";
+  window.ctl.media.forEach((cb) => cb());
+  assert.match(header.style.backdropFilter, /^url\(#[\w-]+\) blur\(5px\)$/, "back when switched off");
+});
+
+// A panel can be hidden (settings sheet closed) when the switch flips; it must catch up
+// when shown again at the same size.
+test("glass.js: a panel hidden during the switch catches up when shown at the same size", () => {
+  const window = bootGlass("blur(5px)");
+  const sheet = window.document.querySelector("#settingsOverlay .modal");
+  assert.match(sheet.style.backdropFilter, /^url\(/);
+  window.ctl.width = 0; // closed
+  window.ctl.css = "none";
+  window.ctl.media.forEach((cb) => cb());
+  window.ctl.width = 200; // reopened, same size as before
+  window.ctl.resize.forEach((cb) => cb());
+  assert.equal(sheet.style.backdropFilter, "");
+});
+
+test("style.css: macOS «Reduce transparency» turns the glass into solid panels", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const block = css.match(/@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?\n\}/);
+  assert.ok(block, "prefers-reduced-transparency block exists");
+  assert.match(block[0], /backdrop-filter: none/);
+  for (const sel of ["#sidebar", ".content-header", ".card", ".note-view", ".history-rail", ".modal", "main::before"]) {
+    assert.ok(block[0].includes(sel), `${sel} gets a solid fallback`);
+  }
+  // the action bar is only a glass panel in the two-column layout
+  const bar = css.match(/@media \(prefers-reduced-transparency: reduce\) and \(min-width: 1100px\) \{[\s\S]*?\n\}/);
+  assert.ok(bar && /\.record-action-bar \{[^}]*backdrop-filter: none/.test(bar[0]), "wide action bar gets a solid fallback");
+});
+
+// Chromium's backdrop-filter only sees content inside the nearest scroller. When the
+// overlay scrolled, the settings sheet inside it showed the page behind it sharp.
+test("style.css: the settings overlay does not scroll, the sheet scrolls inside itself", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const overlay = css.match(/^\.overlay \{[^}]*\}/m);
+  assert.ok(overlay && !/overflow: auto/.test(overlay[0]), ".overlay is not a scroller");
+  const modal = css.match(/^\.modal \{[^}]*\}/m);
+  assert.ok(modal && /overflow-y: auto/.test(modal[0]) && /max-height:/.test(modal[0]), ".modal scrolls itself");
+  assert.match(modal[0], /backdrop-filter:/);
+});
+
+// With the title bar hidden the window is dragged by the sidebar and the section
+// header. A drag region swallows clicks, so the sidebar buttons opt out, and so does
+// the settings sheet, which lies over the sidebar in a narrow window.
+test("style.css: sidebar and section header drag the window, their controls stay clickable", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const sidebar = css.match(/^#sidebar \{[^}]*\}/m);
+  assert.ok(sidebar && /-webkit-app-region: drag/.test(sidebar[0]), "#sidebar is a drag region");
+  const header = css.match(/^\.content-header \{[^}]*\}/m);
+  assert.ok(header && /-webkit-app-region: drag/.test(header[0]), ".content-header is a drag region");
+  const noDrag = css.match(/^([^{}]*)\{\s*-webkit-app-region: no-drag;\s*\}/m);
+  assert.ok(noDrag, "a no-drag rule exists");
+  for (const sel of ["#sidebar button", ".modal"]) {
+    assert.ok(noDrag[1].includes(sel), `${sel} is no-drag`);
+  }
+});
+
+test("main.js: the window is see-through glass with a hidden title bar and dark material", () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  const win = mainSrc.match(/mainWindow = new BrowserWindow\(\{[\s\S]*?\n {2}\}\);/);
+  assert.ok(win, "main window constructor found");
+  assert.match(win[0], /vibrancy: "under-window"/);
+  assert.match(win[0], /backgroundColor: "#00000000"/);
+  assert.match(win[0], /titleBarStyle: "hiddenInset"/);
+  assert.match(win[0], /trafficLightPosition:/);
+  // the app is dark-only; with a light system appearance the material would be light
+  assert.match(mainSrc, /nativeTheme\.themeSource = "dark"/);
+});
+
+// #recBtn is .btn.primary and gets .recording while it records. .btn.primary:hover
+// (0,3,0) outweighed .btn.recording (0,2,0): hovering «■ Остановить» turned it into the
+// accent colour mid-recording.
+test("style.css: hovering the record button while it records keeps the recording colour", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const hovers = [...css.matchAll(/^([^{}\n]*\.btn\.primary[^{}\n]*:hover[^{}\n]*)\{/gm)].map((m) => m[1]);
+  assert.ok(hovers.length > 0, "a .btn.primary hover rule exists");
+  for (const sel of hovers) assert.match(sel, /:not\(\.recording\)/, sel);
+});
+
+// The record action bar sits in the 420px left column; with the capsule paddings
+// ▶ Обработать + ↻ Повторить + Заново don't fit one line. Whole buttons must wrap —
+// not the words inside a button (seen on render: "▶" above "Обработать").
+test("style.css: record action bar wraps whole buttons, never the label inside one", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const row = css.match(/^\.record-action-bar \.run-row \{[^}]*\}/m);
+  assert.ok(row && /flex-wrap: wrap/.test(row[0]), ".run-row inside the bar wraps");
+  const btn = css.match(/^\.record-action-bar \.btn \{[^}]*\}/m);
+  assert.ok(btn && /white-space: nowrap/.test(btn[0]), "bar buttons keep their label on one line");
+});
