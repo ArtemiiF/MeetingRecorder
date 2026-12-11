@@ -7512,3 +7512,13 @@ test("main.js: the window is see-through glass with a hidden title bar and dark 
   // the app is dark-only; with a light system appearance the material would be light
   assert.match(mainSrc, /nativeTheme\.themeSource = "dark"/);
 });
+
+// #recBtn is .btn.primary and gets .recording while it records. .btn.primary:hover
+// (0,3,0) outweighed .btn.recording (0,2,0): hovering «■ Остановить» turned it into the
+// accent colour mid-recording.
+test("style.css: hovering the record button while it records keeps the recording colour", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../renderer/style.css"), "utf8");
+  const hovers = [...css.matchAll(/^([^{}\n]*\.btn\.primary[^{}\n]*:hover[^{}\n]*)\{/gm)].map((m) => m[1]);
+  assert.ok(hovers.length > 0, "a .btn.primary hover rule exists");
+  for (const sel of hovers) assert.match(sel, /:not\(\.recording\)/, sel);
+});
